@@ -1,0 +1,223 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: >-
+  Personal Drive - Phase 2 resources: Cognito user pool (admin-created users only, MFA required),
+  managed login, confidential app client (authorization code + PKCE), DynamoDB metadata table,
+  and a least-privilege DynamoDB policy for the backend. Review before deploying. Does NOT touch
+  the existing S3 bucket, its policy, or the existing PersonalDriveS3AccessPolicy.
+
+Parameters:
+  EnvName:
+    Type: String
+    AllowedValues: [dev, prod]
+    Default: dev
+    Description: Environment suffix for resource names.
+  AppOrigin:
+    Type: String
+    Default: http://localhost:5173
+    AllowedPattern: '^https?://[a-zA-Z0-9.-]+(:[0-9]{1,5})?$'
+    Description: Exact SPA origin (no trailing slash). Use https for prod.
+  CognitoDomainPrefix:
+    Type: String
+    AllowedPattern: '^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$'
+    Description: >-
+      Globally unique prefix for the managed login domain
+      (https://<prefix>.auth.<region>.amazoncognito.com). Must not contain "aws", "amazon" or "cognito".
+  BackendIamUserName:
+    Type: String
+    Default: ''
+    Description: >-
+      Optional. IAM user to attach the DynamoDB policy to (e.g. personal-drive-backend for local
+      development). Leave empty to attach it manually or to an EC2 role later.
+  EnablePointInTimeRecovery:
+    Type: String
+    AllowedValues: ['true', 'false']
+    Default: 'false'
+    Description: DynamoDB PITR (small extra cost). Recommended 'true' for prod.
+
+Conditions:
+  AttachToUser: !Not [!Equals [!Ref BackendIamUserName, '']]
+  PitrEnabled: !Equals [!Ref EnablePointInTimeRecovery, 'true']
+
+Resources:
+  # ------------------------------------------------------------------ Cognito
+  UserPool:
+    Type: AWS::Cognito::UserPool
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      UserPoolName: !Sub personal-drive-${EnvName}
+      UserPoolTier: ESSENTIALS
+      DeletionProtection: ACTIVE
+      UsernameAttributes: [email]
+      AutoVerifiedAttributes: [email]
+      UsernameConfiguration:
+        CaseSensitive: false
+      # Public registration disabled: only an administrator can create accounts.
+      AdminCreateUserConfig:
+        AllowAdminCreateUserOnly: true
+      # MFA required for every sign-in (authenticator app / TOTP).
+      MfaConfiguration: 'ON'
+      EnabledMfas:
+        - SOFTWARE_TOKEN_MFA
+      Policies:
+        PasswordPolicy:
+          MinimumLength: 14
+          RequireLowercase: true
+          RequireUppercase: true
+          RequireNumbers: true
+          RequireSymbols: true
+          TemporaryPasswordValidityDays: 3
+      AccountRecoverySetting:
+        RecoveryMechanisms:
+          - Name: verified_email
+            Priority: 1
+      UserAttributeUpdateSettings:
+        AttributesRequireVerificationBeforeUpdate: [email]
+
+  UserPoolDomain:
+    Type: AWS::Cognito::UserPoolDomain
+    Properties:
+      UserPoolId: !Ref UserPool
+      Domain: !Ref CognitoDomainPrefix
+      ManagedLoginVersion: 2
+
+  UserPoolClient:
+    Type: AWS::Cognito::UserPoolClient
+    Properties:
+      ClientName: !Sub personal-drive-web-${EnvName}
+      UserPoolId: !Ref UserPool
+      # Confidential client: the secret lives only on the backend.
+      GenerateSecret: true
+      AllowedOAuthFlowsUserPoolClient: true
+      AllowedOAuthFlows:
+        - code
+      AllowedOAuthScopes: [openid, email]
+      SupportedIdentityProviders: [COGNITO]
+      CallbackURLs:
+        - !Sub '${AppOrigin}/api/v1/auth/callback'
+      LogoutURLs:
+        - !Sub '${AppOrigin}/signed-out'
+      ExplicitAuthFlows:
+        - ALLOW_USER_SRP_AUTH
+        - ALLOW_REFRESH_TOKEN_AUTH
+      PreventUserExistenceErrors: ENABLED
+      EnableTokenRevocation: true
+      AuthSessionValidity: 5
+      IdTokenValidity: 15
+      AccessTokenValidity: 15
+      RefreshTokenValidity: 60
+      TokenValidityUnits:
+        IdToken: minutes
+        AccessToken: minutes
+        RefreshToken: minutes
+
+  ManagedLoginBranding:
+    Type: AWS::Cognito::ManagedLoginBranding
+    DependsOn: UserPoolDomain
+    Properties:
+      UserPoolId: !Ref UserPool
+      ClientId: !Ref UserPoolClient
+      UseCognitoProvidedValues: true
+
+  # ------------------------------------------------------------------ DynamoDB
+  MetadataTable:
+    Type: AWS::DynamoDB::Table
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      TableName: !Sub PersonalDrive-${EnvName}
+      BillingMode: PAY_PER_REQUEST
+      DeletionProtectionEnabled: true
+      PointInTimeRecoverySpecification:
+        PointInTimeRecoveryEnabled: !If [PitrEnabled, true, false]
+      TimeToLiveSpecification:
+        AttributeName: ttl
+        Enabled: true
+      AttributeDefinitions:
+        - { AttributeName: PK, AttributeType: S }
+        - { AttributeName: SK, AttributeType: S }
+        - { AttributeName: GSI1PK, AttributeType: S }
+        - { AttributeName: GSI1SK, AttributeType: S }
+        - { AttributeName: GSI2PK, AttributeType: S }
+        - { AttributeName: GSI2SK, AttributeType: S }
+        - { AttributeName: GSI3PK, AttributeType: S }
+        - { AttributeName: GSI3SK, AttributeType: S }
+        - { AttributeName: GSI4PK, AttributeType: S }
+        - { AttributeName: GSI4SK, AttributeType: S }
+        - { AttributeName: GSI5PK, AttributeType: S }
+        - { AttributeName: GSI5SK, AttributeType: S }
+        - { AttributeName: GSI6PK, AttributeType: S }
+        - { AttributeName: GSI6SK, AttributeType: S }
+        - { AttributeName: GSI7PK, AttributeType: S }
+        - { AttributeName: GSI7SK, AttributeType: S }
+        - { AttributeName: GSI8PK, AttributeType: S }
+        - { AttributeName: GSI8SK, AttributeType: S }
+      KeySchema:
+        - { AttributeName: PK, KeyType: HASH }
+        - { AttributeName: SK, KeyType: RANGE }
+      GlobalSecondaryIndexes:
+        - IndexName: GSI1
+          KeySchema: [{ AttributeName: GSI1PK, KeyType: HASH }, { AttributeName: GSI1SK, KeyType: RANGE }]
+          Projection: { ProjectionType: ALL }
+        - IndexName: GSI2
+          KeySchema: [{ AttributeName: GSI2PK, KeyType: HASH }, { AttributeName: GSI2SK, KeyType: RANGE }]
+          Projection: { ProjectionType: ALL }
+        - IndexName: GSI3
+          KeySchema: [{ AttributeName: GSI3PK, KeyType: HASH }, { AttributeName: GSI3SK, KeyType: RANGE }]
+          Projection: { ProjectionType: ALL }
+        - IndexName: GSI4
+          KeySchema: [{ AttributeName: GSI4PK, KeyType: HASH }, { AttributeName: GSI4SK, KeyType: RANGE }]
+          Projection: { ProjectionType: ALL }
+        - IndexName: GSI5
+          KeySchema: [{ AttributeName: GSI5PK, KeyType: HASH }, { AttributeName: GSI5SK, KeyType: RANGE }]
+          Projection: { ProjectionType: ALL }
+        - IndexName: GSI6
+          KeySchema: [{ AttributeName: GSI6PK, KeyType: HASH }, { AttributeName: GSI6SK, KeyType: RANGE }]
+          Projection: { ProjectionType: ALL }
+        - IndexName: GSI7
+          KeySchema: [{ AttributeName: GSI7PK, KeyType: HASH }, { AttributeName: GSI7SK, KeyType: RANGE }]
+          Projection: { ProjectionType: ALL }
+        - IndexName: GSI8
+          KeySchema: [{ AttributeName: GSI8PK, KeyType: HASH }, { AttributeName: GSI8SK, KeyType: RANGE }]
+          Projection: { ProjectionType: ALL }
+
+  # ------------------------------------------------------------------ IAM (DynamoDB only)
+  BackendMetadataPolicy:
+    Type: AWS::IAM::ManagedPolicy
+    Properties:
+      ManagedPolicyName: !Sub PersonalDriveMetadataAccess-${EnvName}
+      Description: Least-privilege item access to the Personal Drive metadata table (no Scan, no table admin).
+      Users: !If [AttachToUser, [!Ref BackendIamUserName], !Ref AWS::NoValue]
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Sid: MetadataItemAccess
+            Effect: Allow
+            Action:
+              - dynamodb:GetItem
+              - dynamodb:BatchGetItem
+              - dynamodb:PutItem
+              - dynamodb:UpdateItem
+              - dynamodb:DeleteItem
+              - dynamodb:ConditionCheckItem
+              - dynamodb:Query
+            Resource:
+              - !GetAtt MetadataTable.Arn
+              - !Sub '${MetadataTable.Arn}/index/*'
+
+Outputs:
+  CognitoUserPoolId:
+    Description: COGNITO_USER_POOL_ID
+    Value: !Ref UserPool
+  CognitoClientId:
+    Description: COGNITO_CLIENT_ID (the client secret is NOT output; copy it from the console)
+    Value: !Ref UserPoolClient
+  CognitoDomain:
+    Description: COGNITO_DOMAIN
+    Value: !Sub 'https://${CognitoDomainPrefix}.auth.${AWS::Region}.amazoncognito.com'
+  DynamoDbTableName:
+    Description: DYNAMODB_TABLE_NAME
+    Value: !Ref MetadataTable
+  MetadataPolicyArn:
+    Description: Attach to the EC2 instance role in production
+    Value: !Ref BackendMetadataPolicy

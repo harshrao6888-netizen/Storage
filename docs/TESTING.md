@@ -1,0 +1,72 @@
+# Testing
+
+**Rules:** synthetic fixtures only (never personal media). AWS is mocked with `aws-sdk-client-mock` in automated tests. Destructive tests never run against real buckets. Tests never load the real `.env`; `backend/vitest.config.ts` injects synthetic config.
+
+## Commands
+
+```bash
+cd backend  && npm test          # Vitest + Supertest
+cd backend  && npm run test:dynamo   # needs: docker run -d --rm --name pdrive-ddb-local -p 127.0.0.1:8000:8000 amazon/dynamodb-local -jar DynamoDBLocal.jar -inMemory -sharedDb
+cd backend  && npm run check:upload  # real bucket, synthetic file, requires S3_KEY_PREFIX (e.g. dev/)
+cd backend  && npm run check:s3  # read-only check against the REAL bucket (manual; HeadBucket + config GETs only)
+cd frontend && npm test          # Vitest + Testing Library (jsdom)
+cd frontend && npm run build && grep -rE "AKIA|AWS_SECRET|S3_BUCKET|VITE_AWS" dist   # must print nothing
+```
+
+## Phase 1 results (2026-12-02)
+
+| Suite | Result |
+|---|---|
+| backend `npm test` | **5 files, 47 tests passed** |
+| backend `typecheck`, `lint`, `build` | clean |
+| frontend `npm test` | **4 files, 21 tests passed** |
+| frontend `lint`, `typecheck`, `build` | clean (no source maps emitted) |
+| `npm audit --omit=dev` (both) | 0 vulnerabilities |
+| bundle secret scan | no matches |
+| `check:s3` (real bucket) | HeadBucket PASS; 8 config reads DENIED (expected least privilege) |
+| manual: API on 127.0.0.1:5000, SPA via Vite proxy, screenshots at 1366px and 360px | OK |
+
+## Phase 2 results (2026-12-02)
+
+| Suite | Result |
+|---|---|
+| backend `npm test` | **13 files, 153 tests passed** |
+| backend `typecheck`, `lint`, `format:check`, `build` | clean |
+| frontend `npm test` | **9 files, 91 tests passed** |
+| frontend `lint`, `typecheck`, `format:check`, `build` | clean |
+| `npm audit --omit=dev` (both) | 0 vulnerabilities |
+| `cfn-lint` 1.61 on the CloudFormation template | no findings |
+| manual: API with real `.env` but no auth config | refuses to start, lists variable names only |
+| manual smoke test (synthetic Cognito values, via Vite proxy) | anonymous → 401; login → 302 PKCE + `__Host-` cookie; forged callback → `/login?error=login_failed`; `/photos` → login page with preserved `returnTo` (desktop + 360px) |
+| **not yet tested** | real sign-in against live Cognito/DynamoDB (resources not deployed) |
+
+**Phase 2 test areas.** Real JWT verification (expired, wrong issuer, wrong audience, access-as-id, foreign key, `alg:none`, nonce replay, bad `sub`). State/login-CSRF, malformed callback params, provider error mapping and token endpoint failure. PKCE S256 correctness. Open-redirect cases. Cookie attributes. Session fixation rotation. Idle and absolute expiry. Forged cookies. Logout CSRF (missing token, wrong origin, no origin, another session's token) and revocation. Login rate limit. Every protected route returns 401 anonymously. Identity cannot be supplied via query, header or bearer token. DynamoDB keys stay in the caller's partition, malformed ids skip the DB, and items with a foreign owner are dropped. Secrets are non-enumerable. The Cognito template disables sign-up and requires MFA. Frontend: RequireAuth, LoginPage (including XSS in `?error`), CSRF header on mutations only, no web-storage writes, logout clears state, global 401 handling.
+
+## Phase 3 results (2026-12-02)
+
+| Suite | Result |
+|---|---|
+| backend `npm test` | **15 files, 301 tests passed** |
+| backend `npm run test:dynamo` (DynamoDB Local in Docker; table built from the CloudFormation template) | **12 tests passed**, including 10 concurrent reservations → exactly 3 accepted, counters exact |
+| backend `npm run check:upload` (real bucket, synthetic 1 KB file under `dev/`, deleted afterwards) | **15/15 passed**: S3 rejects wrong SHA-256 (BadDigest), wrong size (EntityTooLarge), tampered type and key (AccessDenied); stored object is SSE-S3 with matching checksum; download is attachment + no-store |
+| backend `typecheck`, `lint`, `format`, `build`; `npm audit --omit=dev` | clean; 0 vulnerabilities |
+| frontend `npm test` | **12 files, 125 tests passed** |
+| frontend `lint`, `typecheck`, `format:check`, `build`; audit; bundle secret scan | clean; 0 vulnerabilities; no matches |
+| real server with your `.env` | starts; `/uploads/*` and `/files/*` → 401 when anonymous |
+| **not yet tested** | browser upload end-to-end with your real sign-in (needs the S3 CORS rule applied) |
+
+**Phase 3 test areas.** Type allowlist and MIME/extension mismatch. Signature checks for every family (genuine vs disguised executable/HTML). Name sanitization (traversal, bidi spoofing, zero-width, control characters, length). Content-Disposition encoding. Initiate validation (size bounds, checksum format, strict body: no userId/key/status injection). Quota and concurrent quota. Presign pinned to a server key. Completion verification: missing → 409; oversize, checksum mismatch, executable-as-jpg, missing SSE → 422 + delete + release. Idempotent complete and abort. Expiry and lost-completion sweep. IDOR on upload and file ids (404). Pending files hidden. Sealed cursors (cross-user, cross-query, tampered → 400). Preview inline vs download attachment, media TTL, no URL in logs. Frontend: pre-validation, SHA-256 + FormData order + no credentials to S3, cancel and retry (including cancel during initiate), complete retry, logout cancels uploads, list/sort/filter/pagination, preview dialog, codec error, XSS-safe names.
+
+## Coverage by area
+
+**Backend unit:** env validation (defaults, required vars, no secret values in config or error messages, wildcard and non-https CORS rejected, key-prefix validation); S3 key generation (UUID uniqueness, traversal and arbitrary-key rejection, ownership re-check); logger redaction (credentials, tokens, presigned URLs, file names); S3 posture check (hardened vs insecure buckets, ARN not leaked, only bucket-level read commands issued).
+
+**Backend integration:** minimal health payload with no infrastructure leakage; security headers; HSTS only in production; client request ids ignored; CORS allowlist (allowed, unknown, never `*`); JSON 404; malformed JSON 400 without echo; 413 body limit; 500 hides internals; AppError passthrough; 429 rate limit; access log excludes query, cookie and authorization.
+
+**Frontend:** nav links and active state, landmarks and skip link, 404 route, theme toggle (`dark` class plus persistence), view-mode toggle, disabled not-yet-available actions, mobile drawer, `apiFetch` envelope parsing and forced `credentials: same-origin` / `cache: no-store`, rejection of absolute URLs, backend online/offline status.
+
+## Planned (later phases)
+
+- **Phase 4:** folder cycles rejected; soft delete and restore; trash permanent delete with confirmation; pagination cursors cannot be forged.
+- **Phase 5:** multipart part-count and size limits, foreign multipart ids rejected, abort releases quota; service worker never caches `/api/` or S3 responses.
+- **E2E (Playwright, mocked AWS or LocalStack-free stubs):** Login → Upload photo → Preview → Rename → Move → Download → Trash → Restore → Logout.

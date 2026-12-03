@@ -1,0 +1,11 @@
+# Root build context guard (in case a build is run from the repo root).
+**/.env
+**/.env.*
+!**/.env.example
+**/*.pem
+**/*.key
+**/node_modules/
+**/dist/
+**/coverage/
+.git/
+.claude/

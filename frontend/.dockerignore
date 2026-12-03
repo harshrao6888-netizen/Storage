@@ -1,0 +1,15 @@
+# Never send secrets or local state into the Docker build context.
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+node_modules/
+dist/
+coverage/
+playwright-report/
+test-results/
+*.log
+.git/
+.vscode/
+.idea/

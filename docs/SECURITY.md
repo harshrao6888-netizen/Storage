@@ -1,0 +1,97 @@
+# Security
+
+Security is the top priority for this project. This document covers the threat model, the controls (implemented and planned) and the open risks. Phase status is tracked in DEVELOPMENT_PROGRESS.md.
+
+## Assets
+
+1. Personal photos, videos and documents (S3 originals and thumbnails)
+2. File metadata: names, folder structure, timestamps (DynamoDB)
+3. AWS credentials and IAM role permissions
+4. User sessions and Cognito accounts
+5. AWS bill (cost-abuse target)
+
+## Trust boundaries
+
+Browser ↔ Nginx/API (untrusted input) · API ↔ AWS (trusted via IAM) · Browser ↔ S3 (authorized only by presigned URLs) · Cognito ↔ API (signed JWTs).
+
+## Threat model
+
+| # | Threat | Vector | Controls | Phase |
+|---|---|---|---|---|
+| T1 | **Credential leakage** | Keys in git, Docker images, logs, frontend bundle, error messages | `.env` git- and docker-ignored; config object never holds key values; SDK default provider chain; logger redaction plus `no-console` lint rule; AWS error messages (which contain ARNs) never surfaced; no `VITE_` AWS variables; bundle grep test; IAM role + IMDSv2 in production | 1 ✅ / 6 |
+| T2 | **Unauthorized access / IDOR** | Guessing or swapping file and folder IDs; forged userId | userId comes only from the verified session; every DynamoDB key is built as `USER#{sessionUserId}`, so cross-user reads are structurally impossible; "not found" returned for both missing and not-owned items; UUID v4 IDs; no user-supplied S3 keys (`isOwnedKey` re-check before every S3 call) | 1–2 ✅ / 3–4 |
+| T3 | **Stolen session** | XSS, network sniffing, cookie theft, CSRF | HttpOnly `__Host-` cookie, Secure, SameSite=Lax; session id hashed at rest; idle (e.g. 1 h) and absolute (12 h) expiry; logout revokes server-side; CSRF token + Origin check; strict CSP on the SPA; TOTP MFA; rate-limited auth endpoints | 2 ✅ |
+| T4 | **Malicious uploads** | Executables, HTML/SVG XSS, polyglots, decompression bombs, path traversal in names | Extension and MIME allowlist; magic-byte check after upload (file not AVAILABLE until it passes, otherwise QUARANTINED); SVG/HTML never inline; media served from the S3 origin with forced Content-Type and `attachment` disposition for risky types; names sanitized and length-limited, React escaping only (no `dangerouslySetInnerHTML`); no server-side decoding of media | 3 |
+| T5 | **Presigned URL leakage** | URL in logs, history, Referer or a shared screenshot | Short expiry (5–15 min, ≤ 60 for video); URLs never stored or logged (redaction list and URL logging stripped of query); `Referrer-Policy: no-referrer`; generated only after re-checking auth and ownership; POST policies pin exact key and size. **Residual risk:** a leaked URL works until it expires. | 3 |
+| T6 | **Accidental or malicious deletion** | UI mistake, compromised session, bug | Soft delete (trash) by default; permanent delete needs explicit confirmation and re-checks ownership; no automatic trash purge; S3 versioning recommended; the backend IAM role is **not** granted `s3:DeleteObjectVersion`; separate backup recommended | 4 |
+| T7 | **Cost abuse** | Upload floods, giant files, abandoned multipart uploads, request floods | Quota reservation with a DynamoDB conditional write (prevents concurrent bypass); max file size; max part count; rate limits; lifecycle abort of incomplete multipart uploads; AWS Budgets alerts; pagination everywhere | 1 (rate limit) ✅ / 3–5 |
+| T8 | **Injection / SSRF / traversal** | Query objects, DynamoDB expression injection, server-side fetches | Zod validation on every input; `simple` query parser (no nested objects); expression attribute values only; the server never fetches user-supplied URLs; keys built only from UUIDs | 1 ✅ / 2+ |
+| T9 | **Enumeration and brute force** | Probing IDs, login brute force | UUIDs; uniform 404s; global and per-route rate limits; Cognito lockout and advanced security (optional, paid) | 1 ✅ / 2 |
+| T10 | **Information disclosure** | Health endpoint, stack traces, headers | Minimal health payload; central error handler hides internals; `x-powered-by` off; request ids generated server-side | 1 ✅ |
+| T11 | **Supply chain** | Compromised or vulnerable npm packages | Minimal dependency set; lockfiles; `npm audit` review per phase; no blind major upgrades | ongoing |
+
+## Controls implemented in Phase 1
+
+- Env validation (zod) that fails fast. Errors name the variable but never echo its value. Credentials are never copied into config.
+- Helmet: deny-all CSP for the API, `frame-ancestors 'none'`, nosniff, `Referrer-Policy: no-referrer`, COOP/CORP same-origin, HSTS in production.
+- Strict CORS allowlist: exact origins only, wildcards rejected at startup, https required in production.
+- `Cache-Control: no-store, private` on all API responses.
+- Rate limit (default 300 req / 15 min / IP); `TRUST_PROXY` hop count is explicit.
+- JSON body limit of 32 KB with strict parsing; simple query parser.
+- Request timeout middleware plus Node `headersTimeout`, `requestTimeout` and `keepAliveTimeout`.
+- Central error handler with a safe envelope (no stack traces or internal messages).
+- Structured logging (pino) with redaction. The access log records method, path, status and timing only (no query strings, headers or cookies).
+- Server binds to `127.0.0.1` by default.
+- S3 client uses the default credential chain with connection and request timeouts.
+- S3 key builder: `users/{userId}/originals/{uuid}` with strict validation and ownership re-check.
+- Read-only S3 posture check script (prints no bucket name, ARN or account id).
+- `.env` excluded from git (root + per-package) and Docker build contexts.
+
+## Controls implemented in Phase 2
+
+- **BFF login:** Cognito managed login, Authorization Code + PKCE (S256), `state` (login-CSRF) and `nonce` (replay), all sealed in a 10-minute single-use AES-256-GCM cookie. Code exchange happens server-side with the client secret. No tokens ever reach the browser, and Cognito tokens are discarded after verification.
+- **ID token verification** with `aws-jwt-verify`: RS256 signature via JWKS, `iss` = user pool, `aud` = client id, `token_use = id`, `exp`, plus the nonce and a `sub` format check. Tests use a real verifier against locally signed tokens: expired, wrong issuer, wrong audience, access token, foreign key, `alg:none`, replayed nonce.
+- **Sessions:** 256-bit random id in a `__Host-` HttpOnly, Secure, SameSite=Lax cookie. Only SHA-256(id) is stored. Idle (60 min) and absolute (12 h) expiry are enforced in code (TTL is cleanup only). The id rotates on every login (fixation), and logout revokes server-side.
+- **CSRF:** exact `Origin` match plus `X-CSRF-Token` = HMAC(HKDF-derived key, sessionId), compared in constant time. SameSite=Lax is a third layer.
+- **Authorization:** `requireAuth` is the only source of `userId`. DynamoDB keys are derived from it, so ids in params, query, body or headers can never select another user's partition. Repositories return null for malformed ids and double-check the stored owner.
+- **Registration disabled and MFA enforced** in the Cognito template (asserted by tests). Optional verified-email allowlist.
+- **Open-redirect protection** on `returnTo` (backend and frontend).
+- **Fail closed:** the API refuses to start without complete auth config. Secrets are non-enumerable on the config object (absent from JSON, inspect, spread and logs).
+- **Login rate limit:** 30 requests per 15 minutes per IP on `/auth/login` and `/auth/callback`.
+- **Frontend:** CSRF token held only in memory. All private routes are behind `RequireAuth` with no bypass. A 401 anywhere clears the query cache, CSRF token and object URLs. Logout only follows an https Cognito URL.
+
+## Controls implemented in Phase 3
+
+- **Direct browser → S3 uploads** through a presigned POST that pins the exact server-generated key, the **exact byte count** (`content-length-range`), Content-Type, **SHA-256** and SSE-S3 (`AES256`), valid for 15 minutes. Verified against the real bucket: S3 rejects a wrong checksum (BadDigest), a wrong size (EntityTooLarge), and a tampered type or key (AccessDenied).
+- **Quota reserved before upload** in one conditional DynamoDB transaction (no arithmetic in conditions: `allocated <= limit − n`, limit pinned). Concurrency is proven with DynamoDB Local.
+- **Server-side verification before a file becomes visible:** `HeadObject` (size, stored SHA-256, SSE) plus a 4 KB ranged read checking the file signature against the extension. On failure the object is deleted and the reservation released (`422`). Pending files are excluded from every index and return 404.
+- **Type allowlist** (photos, videos, documents, audio, zip). Executables, scripts, HTML, SVG and XML are rejected. A MIME type that contradicts the extension is rejected.
+- **Display names** are NFC-normalized; control, bidi-override and zero-width characters are removed, slashes replaced, and length capped at 255. They are rendered only as text and never used in keys or logs.
+- **Mass-assignment protection:** strict zod schemas reject unknown fields. Client input can never contain userId, keys, status or category.
+- **IDOR:** upload and file ids resolve only inside the caller's partition. Stored keys are re-checked with `isOwnedKey` before any S3 call. Foreign ids → 404.
+- **Preview/download:** `302` to presigned GET URLs (5 minutes; 30 for media playback) with forced Content-Type, `inline` only for images, video, audio and PDF, `attachment` with a safe RFC 6266 filename otherwise, and `Cache-Control: private, no-store`. Media is served from the S3 origin, so it cannot run script on the app origin.
+- **Sealed pagination cursors** (AES-GCM, bound to user + query, 24 h).
+- **Idempotent completion and abort;** lazy sweep of abandoned uploads (finalizes lost completions, releases expired reservations).
+- **Per-user upload-initiation limit** (1000 / 15 min).
+
+## Known limitations and open risks
+
+- **Cognito and DynamoDB are not deployed yet.** The complete login has only been tested against a real `aws-jwt-verify` verifier with locally signed tokens and a fake token endpoint, never against live Cognito. Verify a real sign-in after deployment.
+- **Cognito session vs app session:** after app logout we also call Cognito `/logout`. If that step is skipped (e.g. the tab is closed), the Cognito SSO cookie (~1 h) could allow a silent re-login on the same browser. MFA protects other devices.
+- **The session store is the database:** anyone with DynamoDB write access to the table could forge sessions. Keep table access limited to the backend identity.
+- **`SESSION_SECRET` rotation** invalidates CSRF tokens (users must reload) but not sessions.
+- **Bucket posture unverified by the app.** The backend IAM identity cannot read bucket configuration (good least privilege), so encryption, Block Public Access, ACL state, versioning, CORS and lifecycle must be confirmed manually (see AWS_SETUP.md).
+- **Long-lived access keys** are used for local development. Rotate them if they ever leave this machine, and replace them with an IAM role on EC2.
+- The rate limiter is in-memory (single instance only).
+- **No malware scanning.** Files are *not* malware-scanned. The signature check only confirms the file *type*; it does not detect malicious content inside a valid file. A quarantine status and scanning hook are planned (see below).
+- **Presigned URLs are bearer tokens** until they expire (≤ 15 min upload, ≤ 30 min playback). Anyone who obtains one in that window can use it.
+- **With S3 versioning on,** deleting a rejected or aborted object leaves a delete marker and a noncurrent version until lifecycle or an admin purges it.
+- Files over 100 MB are not supported until multipart upload (Phase 5).
+
+## Future malware-scanning design (not implemented)
+
+Upload → object written under `.../originals/{id}` with status `PENDING_SCAN` → S3 event → scanner (e.g. GuardDuty Malware Protection for S3, or ClamAV on Lambda; paid, needs approval) → tag result → API marks the file AVAILABLE or QUARANTINED. Until a scanner exists, the UI and docs must never claim that files are scanned.
+
+## Pre-deployment security review checklist (Phase 6)
+
+IAM policy diff review · bucket posture verified · `npm audit` triaged · secrets grep of the repo, images and frontend `dist/` · CSP verified in the browser · cookie flags verified · authorization tests for every route · service worker cache audit · IMDSv2 enforced · security groups restricted to 443 (and SSH from your IP or SSM only).

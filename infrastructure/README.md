@@ -1,0 +1,12 @@
+# Infrastructure
+
+Definitions in this folder are **applied manually and only after approval**. The application never provisions or changes AWS resources.
+
+| File | Phase | Purpose |
+|---|---|---|
+| `cloudformation/personal-drive.yaml` | 2 | Cognito user pool (no sign-up, MFA on), managed login, app client, DynamoDB table, DynamoDB-only IAM policy. See docs/AWS_SETUP.md §7 |
+| `s3-cors.json` | 3 | Bucket CORS rule restricted to frontend origins. Apply in S3 → Permissions → CORS (docs/AWS_SETUP.md §3) |
+| `s3-lifecycle.json` | 5 | Abort incomplete multipart uploads after 7 days |
+| `docker/`, `nginx/` | 6 | Production containers and reverse proxy |
+
+S3 permissions stay in your existing `PersonalDriveS3AccessPolicy`; the target is documented in docs/AWS_SETUP.md §5.
