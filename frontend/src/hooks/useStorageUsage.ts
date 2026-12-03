@@ -1,7 +1,8 @@
 import { useQuery } from '@tanstack/react-query'
+import { queryKeys } from '@/lib/query-keys'
 import { getStorageUsage } from '@/services/storage'
 
-export const storageQueryKey = ['storage'] as const
+export const storageQueryKey = queryKeys.storage
 
 export function useStorageUsage() {
   return useQuery({

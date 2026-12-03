@@ -2,8 +2,7 @@ import { useQueryClient } from '@tanstack/react-query'
 import { useEffect, useState } from 'react'
 import { toast } from 'sonner'
 import { uploadManager, type UploadEvent } from '@/features/uploads/upload-manager'
-import { storageQueryKey } from '@/hooks/useStorageUsage'
-import { filesQueryKey } from '@/features/files/useFiles'
+import { invalidateGroup, queryKeys } from '@/lib/query-keys'
 
 function plural(count: number, word: string): string {
   return `${count} ${word}${count === 1 ? '' : 's'}`
@@ -27,16 +26,15 @@ export function UploadEvents() {
     const handle = (event: UploadEvent) => {
       switch (event.type) {
         case 'file-completed':
-          void queryClient.invalidateQueries({ queryKey: filesQueryKey })
-          void queryClient.invalidateQueries({ queryKey: storageQueryKey })
+          void invalidateGroup(queryClient, 'fileUploaded')
           setAnnouncement(`Uploaded ${event.item.name}`)
           break
         case 'file-failed':
-          void queryClient.invalidateQueries({ queryKey: storageQueryKey })
+          void queryClient.invalidateQueries({ queryKey: queryKeys.storage })
           setAnnouncement(`Upload failed: ${event.item.name}. ${event.item.error ?? ''}`.trim())
           break
         case 'upload-released':
-          void queryClient.invalidateQueries({ queryKey: storageQueryKey })
+          void queryClient.invalidateQueries({ queryKey: queryKeys.storage })
           break
         case 'batch-finished': {
           const { completed, failed } = event

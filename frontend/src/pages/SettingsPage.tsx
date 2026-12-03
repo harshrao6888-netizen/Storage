@@ -1,5 +1,7 @@
 import type { ReactNode } from 'react'
+import { Link } from 'react-router'
 import { PageHeader } from '@/components/PageHeader'
+import { Button } from '@/components/ui/button'
 import { BackendStatus } from '@/features/settings/BackendStatus'
 import { ThemeSelector } from '@/features/settings/ThemeSelector'
 
@@ -38,6 +40,15 @@ export function SettingsPage() {
           description="Choose a light or dark theme, or follow your system setting."
         >
           <ThemeSelector />
+        </SettingsSection>
+        <SettingsSection
+          id="storage-title"
+          title="Storage"
+          description="See how much space you are using and what is using it."
+        >
+          <Button asChild variant="outline">
+            <Link to="/storage">Open storage dashboard</Link>
+          </Button>
         </SettingsSection>
         <SettingsSection
           id="status-title"

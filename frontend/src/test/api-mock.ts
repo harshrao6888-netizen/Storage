@@ -64,6 +64,11 @@ export function defaultHandlers(session: SessionMock = 'authenticated'): ApiHand
     'GET /storage': () => jsonResponse({ data: storageUsage }),
     'GET /health': () => jsonResponse({ data: { status: 'ok' } }),
     'GET /files': () => jsonResponse({ data: [], meta: {} }),
+    'GET /folders/ROOT/contents': () =>
+      jsonResponse({ data: { folder: null, breadcrumbs: [], folders: [], files: [] }, meta: {} }),
+    'GET /recent': () => jsonResponse({ data: [], meta: {} }),
+    'GET /starred': () => jsonResponse({ data: [], meta: {} }),
+    'GET /trash': () => jsonResponse({ data: [], meta: {} }),
     'GET /uploads/policy': () => jsonResponse({ data: uploadPolicy }),
   }
 }

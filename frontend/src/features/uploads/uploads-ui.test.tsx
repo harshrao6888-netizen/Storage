@@ -150,6 +150,51 @@ describe('uploading from the New menu', () => {
   })
 })
 
+describe('uploading into a folder', () => {
+  it('sends the open folder as folderId and falls back to ROOT elsewhere', async () => {
+    const { fetchMock } = await renderAppRoute('/drive/folders/folder-9', {
+      handlers: {
+        ...uploadHandlers,
+        'GET /folders/folder-9/contents': () =>
+          jsonResponse({
+            data: {
+              folder: {
+                id: 'folder-9',
+                name: 'Holiday',
+                parentId: 'ROOT',
+                createdAt: '2026-01-01T00:00:00.000Z',
+                updatedAt: '2026-01-01T00:00:00.000Z',
+              },
+              breadcrumbs: [{ id: 'folder-9', name: 'Holiday' }],
+              folders: [],
+              files: [],
+            },
+            meta: {},
+          }),
+      },
+    })
+    await screen.findByRole('heading', { level: 1, name: 'Holiday' })
+    await chooseFiles([helloFile()])
+    await waitFor(() => expect(FakeXHR.instances).toHaveLength(1))
+    const initiate = fetchMock.mock.calls.find(
+      ([url]) => String(url) === '/api/v1/uploads/initiate',
+    )
+    expect(JSON.parse(String(initiate?.[1]?.body)).folderId).toBe('folder-9')
+
+    // Drag and drop inside the folder targets it too.
+    const zone = screen.getByTestId('upload-drop-zone')
+    const dataTransfer = { types: ['Files'], files: [helloFile('b.jpg')], dropEffect: '' }
+    fireEvent.dragEnter(zone, { dataTransfer })
+    expect(screen.getByText('They will be added to this folder.')).toBeInTheDocument()
+    fireEvent.drop(zone, { dataTransfer })
+    await waitFor(() => expect(FakeXHR.instances).toHaveLength(2))
+    const bodies = fetchMock.mock.calls
+      .filter(([url]) => String(url) === '/api/v1/uploads/initiate')
+      .map(([, init]) => JSON.parse(String(init?.body)).folderId)
+    expect(bodies).toEqual(['folder-9', 'folder-9'])
+  })
+})
+
 describe('session end', () => {
   it('aborts in-flight uploads and clears the queue on sign out', async () => {
     const user = userEvent.setup()

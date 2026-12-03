@@ -57,6 +57,28 @@ cd frontend && npm run build && grep -rE "AKIA|AWS_SECRET|S3_BUCKET|VITE_AWS" di
 
 **Phase 3 test areas.** Type allowlist and MIME/extension mismatch. Signature checks for every family (genuine vs disguised executable/HTML). Name sanitization (traversal, bidi spoofing, zero-width, control characters, length). Content-Disposition encoding. Initiate validation (size bounds, checksum format, strict body: no userId/key/status injection). Quota and concurrent quota. Presign pinned to a server key. Completion verification: missing → 409; oversize, checksum mismatch, executable-as-jpg, missing SSE → 422 + delete + release. Idempotent complete and abort. Expiry and lost-completion sweep. IDOR on upload and file ids (404). Pending files hidden. Sealed cursors (cross-user, cross-query, tampered → 400). Preview inline vs download attachment, media TTL, no URL in logs. Frontend: pre-validation, SHA-256 + FormData order + no credentials to S3, cancel and retry (including cancel during initiate), complete retry, logout cancels uploads, list/sort/filter/pagination, preview dialog, codec error, XSS-safe names.
 
+## Phase 4 results (2026-12-03)
+
+| Suite | Result |
+|---|---|
+| backend `npm test` | **15 files, 309 tests passed** (protected-route table now covers every Phase 4 route) |
+| backend `npm run test:dynamo` | **2 files, 23 tests passed**. 11 new HTTP tests run the full app on the **real DynamoDB repositories** (DynamoDB Local) with fake S3 |
+| backend `typecheck`, `lint`, `format`, `build`; audit | clean; 0 vulnerabilities |
+| frontend `npm test` | **17 files, 157 tests passed** |
+| frontend `lint`, `typecheck`, `format:check`, `build`; audit; bundle scan | clean; 0 vulnerabilities; no secrets |
+| frontend ↔ backend contract | every service call (path, method, body fields) cross-checked against the routes |
+| **not yet tested** | the Phase 4 UI in a browser against your real AWS (needs your sign-in) |
+
+**Phase 4 backend test areas.**
+- Nested folders, contents and breadcrumbs. Cycle prevention (self, child, grandchild). Moves into missing or foreign folders. Strict bodies.
+- Extension-preserving rename, move, star and unstar, recent. Upload-date filter, including invalid dates.
+- Folder trash cascade: hidden from files, categories, search and contents; only the root appears in Trash; counters move to trash; idempotent re-trash. Restore of the whole tree with counters returned. Restore to ROOT when the original folder is gone.
+- Permanent delete: confirmation required, top-level only, S3 objects removed, counters released, `versionsRetained` reported.
+- Substring search across files and folders, with category filter and query validation.
+- 12 cross-user IDOR attempts, all 404.
+
+**Phase 4 frontend test areas.** Folder navigation and breadcrumbs. Create, rename, move (cannot pick itself) and star calls with cache invalidation. Friendly 409 messages. Bulk operations with partial failure. Trash restore and permanent delete (confirm body, honest versioning message). Search results and pagination. Storage dashboard text. Uploads into the current folder. Malicious names rendered as text.
+
 ## Coverage by area
 
 **Backend unit:** env validation (defaults, required vars, no secret values in config or error messages, wildcard and non-https CORS rejected, key-prefix validation); S3 key generation (UUID uniqueness, traversal and arbitrary-key rejection, ownership re-check); logger redaction (credentials, tokens, presigned URLs, file names); S3 posture check (hardened vs insecure buckets, ARN not leaked, only bucket-level read commands issued).
@@ -67,6 +89,5 @@ cd frontend && npm run build && grep -rE "AKIA|AWS_SECRET|S3_BUCKET|VITE_AWS" di
 
 ## Planned (later phases)
 
-- **Phase 4:** folder cycles rejected; soft delete and restore; trash permanent delete with confirmation; pagination cursors cannot be forged.
 - **Phase 5:** multipart part-count and size limits, foreign multipart ids rejected, abort releases quota; service worker never caches `/api/` or S3 responses.
 - **E2E (Playwright, mocked AWS or LocalStack-free stubs):** Login → Upload photo → Preview → Rename → Move → Download → Trash → Restore → Logout.

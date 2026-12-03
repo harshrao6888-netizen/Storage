@@ -73,15 +73,23 @@ describe('AppLayout', () => {
     expect(screen.getByRole('link', { name: 'Go to Home' })).toHaveAttribute('href', '/')
   })
 
-  it('enables Upload files and keeps New folder disabled', async () => {
+  it('enables Upload files and New folder', async () => {
     const user = userEvent.setup()
     await renderAppRoute('/')
     await user.click(screen.getByRole('button', { name: 'New' }))
     const upload = await screen.findByRole('menuitem', { name: /Upload files/ })
     expect(upload).not.toHaveAttribute('aria-disabled')
-    expect(screen.getByRole('menuitem', { name: /New folder/ })).toHaveAttribute(
+    expect(screen.getByRole('menuitem', { name: /New folder/ })).not.toHaveAttribute(
       'aria-disabled',
-      'true',
+    )
+  })
+
+  it('links the storage widget to the storage dashboard', async () => {
+    await renderAppRoute('/trash')
+    const widget = screen.getByRole('region', { name: 'Storage' })
+    expect(within(widget).getByRole('link', { name: 'Storage details' })).toHaveAttribute(
+      'href',
+      '/storage',
     )
   })
 

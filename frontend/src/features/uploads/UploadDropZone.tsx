@@ -1,6 +1,8 @@
 import { CloudUpload } from 'lucide-react'
 import { useRef, useState, type DragEvent, type ReactNode } from 'react'
+import { useCurrentFolderId } from '@/features/drive/useCurrentFolderId'
 import { uploadManager } from '@/features/uploads/upload-manager'
+import { ROOT_FOLDER_ID } from '@/types/api'
 
 function hasFiles(event: DragEvent): boolean {
   return Array.from(event.dataTransfer?.types ?? []).includes('Files')
@@ -13,6 +15,7 @@ function hasFiles(event: DragEvent): boolean {
 export function UploadDropZone({ children }: { children: ReactNode }) {
   const [dragging, setDragging] = useState(false)
   const depth = useRef(0)
+  const folderId = useCurrentFolderId()
 
   const onDragEnter = (event: DragEvent<HTMLDivElement>) => {
     if (!hasFiles(event)) return
@@ -39,7 +42,7 @@ export function UploadDropZone({ children }: { children: ReactNode }) {
     depth.current = 0
     setDragging(false)
     const files = Array.from(event.dataTransfer.files)
-    if (files.length > 0) uploadManager.addFiles(files)
+    if (files.length > 0) uploadManager.addFiles(files, folderId)
   }
 
   return (
@@ -60,7 +63,11 @@ export function UploadDropZone({ children }: { children: ReactNode }) {
         >
           <CloudUpload aria-hidden="true" className="size-10 text-primary" />
           <p className="text-base font-medium">Drop files to upload</p>
-          <p className="text-sm text-muted-foreground">They will be added to My Drive.</p>
+          <p className="text-sm text-muted-foreground">
+            {folderId === ROOT_FOLDER_ID
+              ? 'They will be added to My Drive.'
+              : 'They will be added to this folder.'}
+          </p>
         </div>
       ) : null}
     </div>

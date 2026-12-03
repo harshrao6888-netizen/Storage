@@ -26,6 +26,8 @@ export interface UploadItem {
   error?: string
   /** False when retrying cannot help (e.g. unsupported type). */
   retryable: boolean
+  /** Destination folder: 'ROOT' or a folder uuid. */
+  folderId: string
 }
 
 export interface UploadState {
@@ -158,7 +160,7 @@ export class UploadManager {
 
   // ---- commands -----------------------------------------------------------
 
-  addFiles(files: Iterable<File>): void {
+  addFiles(files: Iterable<File>, folderId = 'ROOT'): void {
     const added: UploadItem[] = []
     for (const file of files) {
       added.push({
@@ -169,6 +171,7 @@ export class UploadManager {
         status: 'queued',
         progress: 0,
         retryable: true,
+        folderId,
       })
     }
     if (added.length === 0) return
@@ -313,7 +316,7 @@ export class UploadManager {
         sizeBytes: file.size,
         mimeType: file.type,
         checksumSha256,
-        folderId: 'ROOT',
+        folderId: item.folderId,
       })
       run.uploadId = init.uploadId
       if (run.canceled) {

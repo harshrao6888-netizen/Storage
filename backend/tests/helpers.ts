@@ -6,9 +6,12 @@ import { loadAuthConfig, type AuthConfig } from '../src/config/auth.ts';
 import { loadConfig, type AppConfig } from '../src/config/env.ts';
 import type { AuditInput, AuditLog } from '../src/repositories/auditRepository.ts';
 import type {
+  DriveItem,
   FileListPage,
   FileListQuery,
   MetadataStore,
+  Page,
+  WriteResult,
 } from '../src/repositories/metadataRepository.ts';
 import {
   CATEGORY_COUNTER,
@@ -17,6 +20,7 @@ import {
   type ReserveInput,
   type UploadStore,
 } from '../src/repositories/uploadRepository.ts';
+import { DriveService } from '../src/services/driveService.ts';
 import { FileService } from '../src/services/fileService.ts';
 import type {
   ObjectStorage,
@@ -162,6 +166,41 @@ export class MemoryMetadataStore implements MetadataStore {
     const items = all.slice(offset, offset + q.limit);
     const next = offset + q.limit;
     return { items, lastKey: next < all.length ? { offset: next } : undefined };
+  }
+  // Phase 4 organisation features are tested against the real DynamoDB repository on
+  // DynamoDB Local (tests/dynamo); the in-memory fake only covers Phase 1-3 paths.
+  private unsupported(): never {
+    throw new Error('Not supported by MemoryMetadataStore; use tests/dynamo');
+  }
+  createFolder(): Promise<void> {
+    return this.unsupported();
+  }
+  saveFile(): Promise<WriteResult> {
+    return this.unsupported();
+  }
+  saveFolder(): Promise<WriteResult> {
+    return this.unsupported();
+  }
+  deleteFile(): Promise<WriteResult> {
+    return this.unsupported();
+  }
+  deleteFolder(): Promise<WriteResult> {
+    return this.unsupported();
+  }
+  listChildren(): Promise<Page<DriveItem>> {
+    return this.unsupported();
+  }
+  listTrash(): Promise<Page<DriveItem>> {
+    return this.unsupported();
+  }
+  listRecent(): Promise<FileListPage> {
+    return this.unsupported();
+  }
+  listStarred(): Promise<FileListPage> {
+    return this.unsupported();
+  }
+  search(): Promise<Page<DriveItem>> {
+    return this.unsupported();
   }
 }
 
@@ -311,6 +350,12 @@ export function createTestServices(
     uploads: new MemoryUploadStore(users, metadata),
     storage: new FakeObjectStorage(),
   };
+  const fileService = new FileService({
+    config,
+    metadata: stores.metadata,
+    storage: stores.storage,
+    cursorKey: authConfig.cursorKey,
+  });
   const services: AppServices = {
     authConfig,
     authService: new AuthService(
@@ -332,11 +377,15 @@ export function createTestServices(
       defaultLimitBytes: authConfig.defaultStorageLimitBytes,
       now: opts.now,
     }),
-    fileService: new FileService({
+    fileService,
+    driveService: new DriveService({
       config,
       metadata: stores.metadata,
       storage: stores.storage,
+      audit: stores.audit,
+      files: fileService,
       cursorKey: authConfig.cursorKey,
+      now: opts.now,
     }),
   };
   return { services, stores, authConfig };

@@ -1,4 +1,13 @@
-import { ChevronLeft, ChevronRight, Download, ExternalLink } from 'lucide-react'
+import {
+  ChevronLeft,
+  ChevronRight,
+  Download,
+  ExternalLink,
+  FolderInput,
+  PenLine,
+  Star,
+  Trash2,
+} from 'lucide-react'
 import { useState, type KeyboardEvent } from 'react'
 import { Button } from '@/components/ui/button'
 import {
@@ -8,12 +17,13 @@ import {
   DialogHeader,
   DialogTitle,
 } from '@/components/ui/dialog'
+import { fileItem } from '@/features/drive/drive-item'
+import { useItemActions } from '@/features/drive/item-actions-context'
 import { fileTypeLabel, formatDate, previewKind } from '@/features/files/file-display'
 import { FileTypeIcon } from '@/features/files/FileTypeIcon'
-import { fileDownloadUrl, filePreviewUrl } from '@/services/files'
+import { filePreviewUrl } from '@/services/files'
 import type { FileDto } from '@/types/api'
 import { formatBytes } from '@/utils/formatBytes'
-import { assignLocation } from '@/utils/navigation'
 
 interface FilePreviewDialogProps {
   files: readonly FileDto[]
@@ -115,6 +125,7 @@ export function FilePreviewDialog({
   onIndexChange,
   onClose,
 }: FilePreviewDialogProps) {
+  const actions = useItemActions()
   const file = index >= 0 ? files[index] : undefined
   const hasPrev = index > 0
   const hasNext = index >= 0 && index < files.length - 1
@@ -180,10 +191,58 @@ export function FilePreviewDialog({
                 <ChevronRight aria-hidden="true" />
               </Button>
             </div>
-            <Button onClick={() => assignLocation(fileDownloadUrl(file.id))}>
-              <Download aria-hidden="true" />
-              Download
-            </Button>
+            <div className="flex flex-wrap gap-1">
+              <Button
+                variant="outline"
+                size="icon"
+                aria-label={file.isStarred ? 'Remove star' : 'Star'}
+                aria-pressed={file.isStarred}
+                title={file.isStarred ? 'Remove star' : 'Star'}
+                onClick={() => void actions.setStarred([file], !file.isStarred)}
+              >
+                <Star aria-hidden="true" className={file.isStarred ? 'fill-current' : undefined} />
+              </Button>
+              <Button
+                variant="outline"
+                size="icon"
+                aria-label="Rename"
+                title="Rename"
+                onClick={() => {
+                  onClose()
+                  actions.rename(fileItem(file))
+                }}
+              >
+                <PenLine aria-hidden="true" />
+              </Button>
+              <Button
+                variant="outline"
+                size="icon"
+                aria-label="Move to…"
+                title="Move to…"
+                onClick={() => {
+                  onClose()
+                  actions.move([fileItem(file)])
+                }}
+              >
+                <FolderInput aria-hidden="true" />
+              </Button>
+              <Button
+                variant="outline"
+                size="icon"
+                aria-label="Move to trash"
+                title="Move to trash"
+                onClick={() => {
+                  onClose()
+                  void actions.trash([fileItem(file)])
+                }}
+              >
+                <Trash2 aria-hidden="true" />
+              </Button>
+              <Button onClick={() => actions.download(file)}>
+                <Download aria-hidden="true" />
+                Download
+              </Button>
+            </div>
           </div>
         </DialogContent>
       ) : null}

@@ -1,15 +1,16 @@
 import { Star } from 'lucide-react'
-import { EmptyState } from '@/components/EmptyState'
 import { PageHeader } from '@/components/PageHeader'
+import { FileBrowser } from '@/features/files/FileBrowser'
 
 export function StarredPage() {
   return (
     <>
-      <PageHeader title="Starred" description="Files and folders you have starred." />
-      <EmptyState
-        icon={Star}
-        title="Nothing starred"
-        description="Star files and folders to find them quickly here."
+      <PageHeader title="Starred" description="Files you have starred." />
+      <FileBrowser
+        source="starred"
+        emptyIcon={Star}
+        emptyTitle="Nothing starred"
+        emptyDescription="Star files to find them quickly here."
       />
     </>
   )

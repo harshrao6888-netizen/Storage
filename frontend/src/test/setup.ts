@@ -1,11 +1,14 @@
 import '@testing-library/jest-dom/vitest'
 import { cleanup } from '@testing-library/react'
+import { toast } from 'sonner'
 import { afterEach, vi } from 'vitest'
 import { cancelAllUploads } from '@/features/uploads/upload-manager'
 import { clearCsrfToken } from '@/services/api'
 import { revokeAllObjectUrls } from '@/utils/objectUrls'
 
 afterEach(() => {
+  // Sonner keeps toasts in module state; don't let them leak into the next test.
+  toast.dismiss()
   cleanup()
   cancelAllUploads()
   vi.unstubAllGlobals()
@@ -50,3 +53,4 @@ if (!('ResizeObserver' in window)) {
 Element.prototype.scrollIntoView ??= function scrollIntoView() {}
 Element.prototype.hasPointerCapture ??= () => false
 Element.prototype.releasePointerCapture ??= () => {}
+Element.prototype.setPointerCapture ??= () => {}

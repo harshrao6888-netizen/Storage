@@ -17,7 +17,7 @@ export function SidebarContent({ onNavigate }: { onNavigate?: () => void }) {
         <SidebarNav onNavigate={onNavigate} />
       </ScrollArea>
       <div className="border-t border-sidebar-border px-3 pt-4">
-        <StorageWidget />
+        <StorageWidget onNavigate={onNavigate} />
       </div>
     </div>
   )

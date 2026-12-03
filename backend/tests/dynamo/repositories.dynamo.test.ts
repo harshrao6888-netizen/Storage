@@ -1,14 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { readFileSync } from 'node:fs';
-import {
-  CreateTableCommand,
-  DeleteTableCommand,
-  DynamoDBClient,
-  type CreateTableCommandInput,
-} from '@aws-sdk/client-dynamodb';
-import { DynamoDBDocumentClient } from '@aws-sdk/lib-dynamodb';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { parse } from 'yaml';
 import { DynamoAuditLog } from '../../src/repositories/auditRepository.ts';
 import { DynamoMetadataStore } from '../../src/repositories/metadataRepository.ts';
 import { DynamoSessionStore } from '../../src/repositories/sessionRepository.ts';
@@ -16,6 +7,7 @@ import { DynamoUploadStore } from '../../src/repositories/uploadRepository.ts';
 import { DynamoUserStore } from '../../src/repositories/userRepository.ts';
 import type { FileCategory, FileRecord, UploadSessionRecord } from '../../src/types/models.ts';
 import { originalObjectKey } from '../../src/utils/s3Keys.ts';
+import { createLocalTable } from './table.ts';
 
 /**
  * Exercises the real DynamoDB expressions, transactions and indexes against DynamoDB Local.
@@ -23,38 +15,12 @@ import { originalObjectKey } from '../../src/utils/s3Keys.ts';
  * cannot silently diverge.
  */
 
-const raw = new DynamoDBClient({ endpoint: process.env.DYNAMODB_ENDPOINT, region: 'us-east-1' });
-const db = DynamoDBDocumentClient.from(raw, { marshallOptions: { removeUndefinedValues: true } });
-const TABLE = `PersonalDrive-test-${randomUUID().slice(0, 8)}`;
+const table = createLocalTable();
+const db = table.db;
+const TABLE = table.name;
 const USER_A = '8f3c1b2a-1111-4c2d-9e3f-0123456789ab';
 const USER_B = '9a4d2c3b-2222-4d3e-8f40-123456789abc';
 const LIMIT = 1000;
-
-function tableFromTemplate(): CreateTableCommandInput {
-  const yaml = readFileSync(
-    new URL('../../../infrastructure/cloudformation/personal-drive.yaml', import.meta.url),
-    'utf8',
-  );
-  const doc = parse(yaml, {
-    customTags: [
-      { tag: '!Sub', resolve: (v: string) => v },
-      { tag: '!If', collection: 'seq', resolve: () => false },
-      { tag: '!Ref', resolve: (v: string) => v },
-      { tag: '!GetAtt', resolve: (v: string) => v },
-      { tag: '!Equals', collection: 'seq', resolve: () => false },
-      { tag: '!Not', collection: 'seq', resolve: () => false },
-    ],
-    logLevel: 'error',
-  });
-  const p = doc.Resources.MetadataTable.Properties;
-  return {
-    TableName: TABLE,
-    BillingMode: p.BillingMode,
-    AttributeDefinitions: p.AttributeDefinitions,
-    KeySchema: p.KeySchema,
-    GlobalSecondaryIndexes: p.GlobalSecondaryIndexes,
-  };
-}
 
 const users = new DynamoUserStore(db, TABLE);
 const uploads = new DynamoUploadStore(db, TABLE);
@@ -114,14 +80,9 @@ async function uploadAvailable(
   return done;
 }
 
-beforeAll(async () => {
-  await raw.send(new CreateTableCommand(tableFromTemplate()));
-});
+beforeAll(() => table.create());
 
-afterAll(async () => {
-  await raw.send(new DeleteTableCommand({ TableName: TABLE })).catch(() => undefined);
-  raw.destroy();
-});
+afterAll(() => table.destroy());
 
 describe('quota reservation (transactional, conditional)', () => {
   it('reserves within quota and rejects beyond it', async () => {
