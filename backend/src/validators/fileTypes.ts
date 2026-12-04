@@ -410,7 +410,9 @@ const UNSAFE_CHARS = /[\u0000-\u001f\u007f-\u009f\u200b-\u200f\u202a-\u202e\u206
  * Returns null if nothing usable is left.
  */
 export function sanitizeFileName(raw: string): string | null {
-  let name = raw.normalize('NFC').replace(UNSAFE_CHARS, '');
+  // toWellFormed() replaces lone UTF-16 surrogates (which break encodeURIComponent and
+  // Content-Disposition) with U+FFFD before anything else.
+  let name = raw.toWellFormed().normalize('NFC').replace(UNSAFE_CHARS, '');
   name = name.replace(/[/\\]/g, '_').replace(/\s+/g, ' ').trim();
   name = name.replace(/^\.+/, '').trim(); // no hidden/dot-only names
   if (!name) return null;
@@ -430,6 +432,7 @@ export function sanitizeFileName(raw: string): string | null {
 /** RFC 6266 / 5987 Content-Disposition value with an ASCII fallback. */
 export function contentDisposition(type: 'inline' | 'attachment', fileName?: string): string {
   if (!fileName) return type;
+  fileName = fileName.toWellFormed(); // defensive: names stored before sanitization existed
   const ascii = fileName.replace(/[^\x20-\x7e]/g, '_').replace(/["\\%;]/g, '_');
   const encoded = encodeURIComponent(fileName).replace(
     /['()*]/g,

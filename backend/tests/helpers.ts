@@ -174,7 +174,7 @@ export class MemoryMetadataStore implements MetadataStore {
   private unsupported(): never {
     throw new Error('Not supported by MemoryMetadataStore; use tests/dynamo');
   }
-  createFolder(): Promise<void> {
+  createFolder(): Promise<WriteResult> {
     return this.unsupported();
   }
   /** Version-checked save without counter changes (quota deltas: see tests/dynamo). */
@@ -271,6 +271,22 @@ export class MemoryUploadStore implements UploadStore {
     p.storageReservedBytes -= session.expectedSizeBytes;
     p.allocatedBytes -= session.expectedSizeBytes;
     return true;
+  }
+  async listCleanupSessions(userId: string, nowIso: string, max: number) {
+    return [...this.sessions.values()]
+      .filter(
+        (s) =>
+          s.userId === userId &&
+          ['ABORTED', 'EXPIRED', 'FAILED'].includes(s.status) &&
+          s.expiresAt < nowIso &&
+          (s.method ?? 'POST') === 'POST' &&
+          !(s as { cleanedAt?: string }).cleanedAt,
+      )
+      .slice(0, max);
+  }
+  async markCleaned(userId: string, id: string, nowIso: string) {
+    const s = this.sessions.get(`${userId}/${id}`);
+    if (s) (s as { cleanedAt?: string }).cleanedAt = nowIso;
   }
   async listStaleSessions(userId: string, nowIso: string, max: number) {
     return [...this.sessions.values()]

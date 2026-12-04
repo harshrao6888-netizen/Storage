@@ -43,6 +43,12 @@ export interface FileRecord {
   thumbnailKey?: string;
   /** A thumbnail upload authorised but not yet verified. */
   thumbnailPending?: { checksumSha256: string; sizeBytes: number; expiresAt: string };
+  /**
+   * Expiry of the most recently issued thumbnail upload policy. A new policy is refused until it
+   * passes, so at most one (unrevocable) policy can exist at a time and verified thumbnail bytes
+   * can never be replaced afterwards by a different, older policy.
+   */
+  thumbnailPolicyExpiresAt?: string;
   uploadStatus: UploadStatus;
   isStarred: boolean;
   durationSec?: number;

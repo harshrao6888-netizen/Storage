@@ -1,0 +1,35 @@
+# Production: TLS terminated here with Let's Encrypt certificates mounted read-only from the host.
+server_tokens off;
+
+upstream api_upstream {
+    server ${API_UPSTREAM};
+    keepalive 16;
+}
+
+# Port 80 (container 8080): ACME challenges for certificate renewal; everything else → HTTPS.
+server {
+    listen 8080;
+    server_name ${SERVER_NAME};
+    location /.well-known/acme-challenge/ {
+        root /var/www/certbot;
+    }
+    location / {
+        return 301 https://$host$request_uri;
+    }
+}
+
+server {
+    listen 8443 ssl;
+    http2 on;
+    server_name ${SERVER_NAME};
+
+    ssl_certificate     /etc/letsencrypt/live/${SERVER_NAME}/fullchain.pem;
+    ssl_certificate_key /etc/letsencrypt/live/${SERVER_NAME}/privkey.pem;
+    ssl_protocols TLSv1.2 TLSv1.3;
+    ssl_prefer_server_ciphers off;
+    ssl_session_cache shared:SSL:10m;
+    ssl_session_tickets off;
+
+    root /usr/share/nginx/html;
+    include /etc/nginx/conf.d/snippets/common-locations.conf;
+}

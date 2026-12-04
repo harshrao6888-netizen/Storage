@@ -1,0 +1,72 @@
+# Personal Drive — production stack for a single EC2 host (see docs/DEPLOYMENT.md).
+#
+# Nothing here contains secrets. Runtime configuration lives in backend/.env.production on the
+# server (chmod 600, never committed; .gitignore excludes .env.*). On EC2 the AWS SDK gets
+# temporary credentials from the instance role via IMDSv2: do NOT put AWS access keys in it.
+#
+#   docker compose build
+#   docker compose up -d
+#
+# Required variables for `web` (export them or put them in a root .env file next to this one):
+#   SERVER_NAME=drive.example.com
+#   S3_ORIGIN=https://<prod-bucket>.s3.<region>.amazonaws.com
+
+name: personal-drive
+
+x-hardening: &hardening
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  restart: unless-stopped
+  logging:
+    driver: json-file
+    options: { max-size: "10m", max-file: "5" }
+
+services:
+  api:
+    <<: *hardening
+    build: ./backend
+    image: personal-drive-api:latest
+    env_file:
+      - ./backend/.env.production
+    environment:
+      NODE_ENV: production
+      HOST: 0.0.0.0
+      PORT: "5000"
+      TRUST_PROXY: "1"
+    tmpfs:
+      - /tmp
+    networks: [internal]
+    # Not published: reachable only through the web proxy.
+    expose: ["5000"]
+    mem_limit: 512m
+    pids_limit: 256
+
+  web:
+    <<: *hardening
+    build: ./frontend
+    image: personal-drive-web:latest
+    depends_on:
+      api:
+        condition: service_healthy
+    environment:
+      NGINX_ENVSUBST_TEMPLATE_DIR: /etc/nginx/templates-tls
+      API_UPSTREAM: api:5000
+      SERVER_NAME: ${SERVER_NAME:?set SERVER_NAME}
+      S3_ORIGIN: ${S3_ORIGIN:?set S3_ORIGIN}
+    ports:
+      - "80:8080"
+      - "443:8443"
+    volumes:
+      - /etc/letsencrypt:/etc/letsencrypt:ro
+      - /var/www/certbot:/var/www/certbot:ro
+    tmpfs:
+      - /tmp
+      - /etc/nginx/conf.d:uid=101,gid=101,mode=0755
+    networks: [internal]
+    mem_limit: 128m
+    pids_limit: 128
+
+networks:
+  internal:
+    driver: bridge

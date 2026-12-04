@@ -413,3 +413,63 @@ describe('cross-user isolation (IDOR)', () => {
     expect((await as(A).get(`/files/${secret.id}`)).body.data.name).toBe('private-photo.jpg');
   });
 });
+
+describe('security review regressions (transactional)', () => {
+  it('#5: an upload finishing after its folder was trashed lands in My Drive, not an orphan', async () => {
+    const box = await folder(A, 'Vanishing');
+    const init = await as(A).send('post', '/uploads/initiate', {
+      fileName: 'late.jpg',
+      sizeBytes: JPEG.length,
+      mimeType: '',
+      checksumSha256: createHash('sha256').update(JPEG).digest('base64'),
+      folderId: box.id,
+    });
+    storage.put(init.body.data.fields.key, JPEG);
+    await as(A).send('delete', `/folders/${box.id}`); // trashed while the upload is in flight
+    const done = await as(A).send('post', `/uploads/${init.body.data.uploadId}/complete`);
+    expect(done.status).toBe(200);
+    expect(done.body.data.file.folderId).toBe('ROOT');
+    expect((await as(A).get(`/files/${done.body.data.file.id}`)).body.data.folderId).toBe('ROOT');
+  });
+
+  it('#5: moving a file or creating a folder inside a trashed folder is refused', async () => {
+    const gone = await folder(A, 'Gone');
+    const f = await upload(A, 'mover.jpg', JPEG);
+    await as(A).send('delete', `/folders/${gone.id}`);
+    expect((await as(A).send('patch', `/files/${f.id}`, { folderId: gone.id })).status).toBe(404);
+    expect((await as(A).send('post', '/folders', { name: 'x', parentId: gone.id })).status).toBe(
+      404,
+    );
+  });
+
+  it('#6: a move that would push a subtree beyond 50 levels is refused', async () => {
+    let parent = 'ROOT';
+    for (let i = 0; i < 48; i++) parent = (await folder(A, `d${i}`, parent)).id; // depth 48
+    const top = await folder(A, 'tree');
+    const mid = await folder(A, 'mid', top.id);
+    await folder(A, 'leaf', mid.id); // subtree height 3
+    const res = await as(A).send('patch', `/folders/${top.id}`, { parentId: parent });
+    expect(res.status).toBe(409); // 48 + 3 > 50
+    const shallow = await folder(A, 'single');
+    expect((await as(A).send('patch', `/folders/${shallow.id}`, { parentId: parent })).status).toBe(
+      200,
+    ); // 49
+  }, 60_000);
+
+  it('S2: two opposite concurrent folder moves cannot both succeed (no cycle)', async () => {
+    for (let round = 0; round < 5; round++) {
+      const x = await folder(A, `X${round}`);
+      const y = await folder(A, `Y${round}`);
+      const [r1, r2] = await Promise.all([
+        as(A).send('patch', `/folders/${x.id}`, { parentId: y.id }),
+        as(A).send('patch', `/folders/${y.id}`, { parentId: x.id }),
+      ]);
+      const statuses = [r1.status, r2.status].sort();
+      expect(statuses[0]).toBe(200);
+      expect(statuses[1]).toBe(409);
+      // Both folders remain reachable (no cycle).
+      expect((await as(A).get(`/folders/${x.id}`)).status).toBe(200);
+      expect((await as(A).get(`/folders/${y.id}`)).status).toBe(200);
+    }
+  });
+});

@@ -93,6 +93,23 @@ cd frontend && npm run build && grep -rE "AKIA|AWS_SECRET|S3_BUCKET|VITE_AWS" di
 
 **Flaky test fixed:** `RequireAuth.test.tsx` "re-checks the session when the absolute expiry passes" asserted a transient state (the shell) for a session that was already expired, so under CPU load the correct immediate redirect could win the race. It now asserts only the outcome.
 
+## Phase 6 results (2026-12-04)
+
+| Suite | Result |
+|---|---|
+| backend `npm test` | **322 passed** (+ regression tests for audit findings #1–#4) |
+| backend `npm run test:dynamo` | **27 passed** (+ #5, #6, S2; the S2 race test was shown to fail with the fix removed) |
+| **E2E** `cd frontend && npm run e2e` | **passed 3/3 runs**: Login → Upload photo → Preview (image decoded) → Rename → Move to folder → Download (byte-identical) → Trash → Restore → Logout (session revoked, 401). Runs on the **production web image** (nginx, real CSP) with the real backend app/repositories (DynamoDB Local), a fake S3 and a fake Cognito (test-only harness, `backend/tests/e2e/harness.ts`). Fails on any CSP violation or page error, and asserts the service-worker cache holds no `/api` or storage responses |
+| frontend `npm test` | **214 passed** |
+| lint / typecheck / format / build (both) | clean |
+| `npm audit` (both, **including dev dependencies**) | 0 vulnerabilities |
+| secret scan of the **entire git history** | no keys or secrets (the only matching pattern is a deliberately fake test key) |
+| Docker images | API runs as `node` (uid 1000) with read-only app files, no `.env`/keys inside; web runs as uid 101; both start with read-only root FS + all capabilities dropped |
+| Nginx TLS mode (self-signed test cert) | HTTP→HTTPS redirect, HTTP/2, HSTS, CSP with `upgrade-insecure-requests`, TLS 1.1 refused |
+| `cfn-lint` | clean |
+
+**E2E prerequisites:** Docker (for DynamoDB Local and the web image) and Google Chrome (`channel: 'chrome'`).
+
 ## Coverage by area
 
 **Backend unit:** env validation (defaults, required vars, no secret values in config or error messages, wildcard and non-https CORS rejected, key-prefix validation); S3 key generation (UUID uniqueness, traversal and arbitrary-key rejection, ownership re-check); logger redaction (credentials, tokens, presigned URLs, file names); S3 posture check (hardened vs insecure buckets, ARN not leaked, only bucket-level read commands issued).
@@ -104,4 +121,3 @@ cd frontend && npm run build && grep -rE "AKIA|AWS_SECRET|S3_BUCKET|VITE_AWS" di
 ## Planned (later phases)
 
 - **Phase 5:** multipart part-count and size limits, foreign multipart ids rejected, abort releases quota; service worker never caches `/api/` or S3 responses.
-- **E2E (Playwright, mocked AWS or LocalStack-free stubs):** Login → Upload photo → Preview → Rename → Move → Download → Trash → Restore → Logout.

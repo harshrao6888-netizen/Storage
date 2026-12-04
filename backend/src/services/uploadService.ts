@@ -162,6 +162,9 @@ export class UploadService {
     const nowMs = this.now();
     const nowIso = new Date(nowMs).toISOString();
     const ttl = limits.uploadUrlTtlSeconds;
+    // An S3 POST policy can be reused until it expires and cannot be revoked, so single-request
+    // uploads get a much shorter window (the browser uploads immediately after initiating).
+    const postTtl = Math.min(ttl, limits.postUrlTtlSeconds);
     const fileId = randomUUID();
     const uploadId = randomUUID();
     const s3Key = originalObjectKey(this.d.config.s3.keyPrefix, userId, fileId);
@@ -195,7 +198,7 @@ export class UploadService {
         expectedSizeBytes: input.sizeBytes,
         uploadedParts: [],
         status: 'INITIATED',
-        expiresAt: new Date(nowMs + ttl * 1000 + SESSION_GRACE_MS).toISOString(),
+        expiresAt: new Date(nowMs + postTtl * 1000 + SESSION_GRACE_MS).toISOString(),
         createdAt: nowIso,
       };
       await this.reserveOrThrow(profile.storageLimitBytes, file, session);
@@ -204,7 +207,7 @@ export class UploadService {
         contentType: type.mimeType,
         sizeBytes: input.sizeBytes,
         checksumSha256: input.checksumSha256!,
-        expiresInSeconds: ttl,
+        expiresInSeconds: postTtl,
       });
       await this.audit(userId, 'UPLOAD_INITIATE', fileId);
       return {
@@ -213,7 +216,7 @@ export class UploadService {
         method: 'POST',
         url: post.url,
         fields: post.fields,
-        expiresAt: new Date(nowMs + ttl * 1000).toISOString(),
+        expiresAt: new Date(nowMs + postTtl * 1000).toISOString(),
       };
     }
 
@@ -449,14 +452,22 @@ export class UploadService {
       return { kind: 'rejected', reason };
     }
 
-    const result = await this.d.uploads.finalize({
-      file: multipart ? { ...file, checksum: info.checksumSha256 } : file,
-      session,
-      actualSizeBytes: info.sizeBytes,
-      versionId: info.versionId,
-      nowIso: new Date(this.now()).toISOString(),
-    });
-    if (result === 'NOT_PENDING') {
+    const finalize = (target: FileRecord) =>
+      this.d.uploads.finalize({
+        file: target,
+        session,
+        actualSizeBytes: info.sizeBytes,
+        versionId: info.versionId,
+        nowIso: new Date(this.now()).toISOString(),
+      });
+    const verified = multipart ? { ...file, checksum: info.checksumSha256 } : file;
+    let result = await finalize(verified);
+    if (result === 'FOLDER_GONE') {
+      // The destination folder was trashed/deleted while uploading: keep the verified file, but
+      // place it in My Drive so it is never orphaned inside an unreachable folder.
+      result = await finalize({ ...verified, folderId: ROOT_FOLDER_ID });
+    }
+    if (result === 'NOT_PENDING' || result === 'FOLDER_GONE') {
       // A concurrent complete won the race: return its result if it succeeded.
       const current = await this.d.metadata.getFile(session.userId, session.fileId);
       if (current?.uploadStatus === 'AVAILABLE') return { kind: 'available', file: current };
@@ -513,6 +524,22 @@ export class UploadService {
       if (!isOwnedKey(this.d.config.s3.keyPrefix, userId, session.fileId, session.s3Key)) continue;
       const outcome = await this.verifyAndFinalize(session);
       if (outcome.kind === 'not_received') await this.releaseSession(session, 'EXPIRED');
+      handled++;
+    }
+
+    // Post-window cleanup of released single-request uploads (see listCleanupSessions).
+    const nowIso = new Date(this.now()).toISOString();
+    const released = await this.d.uploads.listCleanupSessions(userId, nowIso, SWEEP_MAX);
+    for (const session of released) {
+      if (!isOwnedKey(this.d.config.s3.keyPrefix, userId, session.fileId, session.s3Key)) continue;
+      const file = await this.d.metadata.getFile(userId, session.fileId);
+      if (!file || file.uploadStatus !== 'AVAILABLE') {
+        if (await this.d.storage.head(session.s3Key)) {
+          await this.discardObject(session.s3Key);
+          this.d.log?.('released_upload_object_removed', {});
+        }
+      }
+      await this.d.uploads.markCleaned(userId, session.uploadSessionId, nowIso);
       handled++;
     }
     return handled;

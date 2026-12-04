@@ -149,6 +149,35 @@ export class DriveService {
     return chain;
   }
 
+  /**
+   * Height of a folder's subtree (1 = no subfolders). Bounded breadth-first walk; refuses
+   * unreasonably large trees rather than reading them all.
+   */
+  private async subtreeHeight(userId: string, folderId: string): Promise<number> {
+    let level = [folderId];
+    let height = 0;
+    let visited = 0;
+    while (level.length > 0) {
+      height++;
+      if (height > MAX_FOLDER_DEPTH) break;
+      const next: string[] = [];
+      for (const id of level) {
+        for (const child of await this.allSubfolders(userId, id, 'name', 'asc')) {
+          next.push(child.folderId);
+          if (++visited > MAX_SUBFOLDERS * 5) {
+            throw new AppError(
+              409,
+              'CONFLICT',
+              'This folder contains too many subfolders to move at once.',
+            );
+          }
+        }
+      }
+      level = next;
+    }
+    return height;
+  }
+
   async createFolder(userId: string, input: { name: string; parentId: string }) {
     const name = sanitizeFileName(input.name);
     if (!name) throw new AppError(400, 'VALIDATION_FAILED', 'The folder name is not valid.');
@@ -169,13 +198,16 @@ export class DriveService {
       updatedAt: now,
       version: 1,
     };
-    await this.d.metadata.createFolder(folder);
+    const created = await this.d.metadata.createFolder(folder, [{ folderId: input.parentId }]);
+    if (created === 'CONFLICT') throw AppError.notFound('Folder not found.'); // parent trashed meanwhile
     await this.audit(userId, 'FOLDER_CREATE', folder.folderId);
     return toFolderDto(folder);
   }
 
   async getFolder(userId: string, folderId: string) {
     const chain = await this.lineage(userId, folderId);
+    // ROOT is not a stored folder (its lineage is empty): treat it as not found.
+    if (chain.length === 0) throw AppError.notFound('Folder not found.');
     return {
       folder: toFolderDto(chain.at(-1)!),
       breadcrumbs: chain.map((f) => ({ id: f.folderId, name: f.name })),
@@ -239,6 +271,7 @@ export class DriveService {
   ) {
     const folder = await this.getActiveFolder(userId, folderId);
     const next: FolderRecord = { ...folder, updatedAt: this.iso(), version: folder.version + 1 };
+    let guards: { folderId: string; version: number }[] | undefined;
 
     if (patch.name !== undefined) {
       const name = sanitizeFileName(patch.name);
@@ -260,13 +293,20 @@ export class DriveService {
             "A folder can't be moved into one of its own subfolders.",
           );
         }
-        if (targetChain.length >= MAX_FOLDER_DEPTH) {
+        // Depth limit must hold for the deepest folder inside the moved subtree too.
+        const height = await this.subtreeHeight(userId, folderId);
+        if (targetChain.length + height > MAX_FOLDER_DEPTH) {
           throw new AppError(409, 'CONFLICT', 'Folders cannot be nested this deeply.');
         }
+        // Concurrency: the destination and all its ancestors must be unchanged when we write,
+        // so two opposite moves (A→B and B→A) can never both succeed and create a cycle.
+        guards = targetChain.map((f) => ({ folderId: f.folderId, version: f.version }));
       }
       next.parentFolderId = patch.parentId;
     }
-    if ((await this.d.metadata.saveFolder(next, folder.version)) === 'CONFLICT') throw CONFLICT();
+    if ((await this.d.metadata.saveFolder(next, folder.version, guards)) === 'CONFLICT') {
+      throw CONFLICT();
+    }
     await this.audit(userId, 'FOLDER_UPDATE', folderId);
     return toFolderDto(next);
   }
@@ -290,13 +330,24 @@ export class DriveService {
       next.displayName = name;
       next.nameLower = name.toLowerCase();
     }
-    if (patch.folderId !== undefined && patch.folderId !== file.folderId) {
-      await this.assertDestination(userId, patch.folderId);
-      next.folderId = patch.folderId;
+    const moving = patch.folderId !== undefined && patch.folderId !== file.folderId;
+    if (moving) {
+      await this.assertDestination(userId, patch.folderId!);
+      next.folderId = patch.folderId!;
     }
     if (patch.isStarred !== undefined) next.isStarred = patch.isStarred;
 
-    if ((await this.d.metadata.saveFile(next, file.version)) === 'CONFLICT') throw CONFLICT();
+    // When moving, the destination must still be active at write time (not trashed meanwhile).
+    const saved = await this.d.metadata.saveFile(
+      next,
+      file.version,
+      undefined,
+      moving ? [{ folderId: next.folderId }] : undefined,
+    );
+    if (saved === 'CONFLICT') {
+      if (moving) await this.assertDestination(userId, next.folderId); // 404 if it vanished
+      throw CONFLICT();
+    }
     await this.audit(userId, 'FILE_UPDATE', fileId);
     return toFileDto(next);
   }

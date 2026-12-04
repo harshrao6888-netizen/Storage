@@ -1,0 +1,14 @@
+# LOCAL / E2E TESTING ONLY — plain HTTP. Production must use templates-tls.
+server_tokens off;
+
+upstream api_upstream {
+    server ${API_UPSTREAM};
+    keepalive 16;
+}
+
+server {
+    listen 8080;
+    server_name _;
+    root /usr/share/nginx/html;
+    include /etc/nginx/conf.d/snippets/common-locations.conf;
+}

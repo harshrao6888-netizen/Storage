@@ -2,7 +2,7 @@
 
 A private, single-owner cloud drive for photos, videos and documents, built on Amazon S3. Files upload and download **directly between the browser and S3** through short-lived presigned URLs. The API handles only metadata, authorization and quotas.
 
-> **Status:** Phase 5 (large-file multipart uploads up to 20 GB, thumbnails, photo gallery, video player, installable PWA) is code complete. Large uploads require the updated S3 CORS rule (docs/AWS_SETUP.md §3). See [docs/DEVELOPMENT_PROGRESS.md](docs/DEVELOPMENT_PROGRESS.md).
+> **Status:** All six phases are complete: secure uploads (up to 20 GB), folders, trash, search, gallery, video, installable PWA, security review and production packaging. **Not deployed**: see [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md). See [docs/DEVELOPMENT_PROGRESS.md](docs/DEVELOPMENT_PROGRESS.md).
 
 ## Stack
 
@@ -36,6 +36,19 @@ Required backend variables (names only): `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS
 | lint / typecheck | `npm run lint` / `npm run typecheck` | `npm run lint` / `npm run typecheck` |
 | build | `npm run build` | `npm run build` |
 | format | `npm run format` | `npm run format` |
+
+## Tests
+
+```bash
+cd backend  && npm test                 # unit + integration (fakes)
+cd backend  && npm run test:dynamo      # repositories on DynamoDB Local (Docker)
+cd frontend && npm test                 # components, upload engine, service worker routing
+cd frontend && npm run e2e              # full journey in Chrome on the production web image
+```
+
+## Production
+
+Docker images (`backend/Dockerfile`, `frontend/Dockerfile`), Nginx with TLS and CSP, and a hardened `docker-compose.yml`. Follow [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md); nothing is deployed automatically.
 
 ## Documentation
 

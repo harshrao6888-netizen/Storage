@@ -27,7 +27,7 @@ export interface FileDto {
 
 /** Thumbnails are small WebP images generated in the browser (EXIF stripped by re-encoding). */
 export const MAX_THUMBNAIL_BYTES = 512 * 1024;
-const THUMBNAIL_UPLOAD_TTL_SECONDS = 300;
+const THUMBNAIL_UPLOAD_TTL_SECONDS = 120;
 
 const isWebp = (head: Buffer) =>
   head.length >= 12 &&
@@ -168,12 +168,21 @@ export class FileService {
     }
     const key = thumbnailObjectKey(this.d.config.s3.keyPrefix, userId, fileId);
     const now = Date.now();
+    if (file.thumbnailPolicyExpiresAt && Date.parse(file.thumbnailPolicyExpiresAt) > now) {
+      throw new AppError(
+        409,
+        'CONFLICT',
+        'A thumbnail upload for this file is already in progress. Try again shortly.',
+      );
+    }
+    const policyExpiresAt = new Date(now + THUMBNAIL_UPLOAD_TTL_SECONDS * 1000).toISOString();
     const next: FileRecord = {
       ...file,
+      thumbnailPolicyExpiresAt: policyExpiresAt,
       thumbnailPending: {
         checksumSha256: input.checksumSha256,
         sizeBytes: input.sizeBytes,
-        expiresAt: new Date(now + THUMBNAIL_UPLOAD_TTL_SECONDS * 1000).toISOString(),
+        expiresAt: policyExpiresAt,
       },
       ...(input.width ? { width: input.width } : {}),
       ...(input.height ? { height: input.height } : {}),
@@ -216,7 +225,9 @@ export class FileService {
       info.serverSideEncryption === 'AES256' &&
       isWebp(await this.d.storage.readHead(key, 16));
 
-    const { thumbnailPending: _p, ...rest } = file;
+    // On failure the object is deleted, so any previous thumbnailKey would now point at nothing:
+    // clear it too (the UI falls back to a placeholder).
+    const { thumbnailPending: _p, thumbnailKey: _k, ...rest } = file;
     const next: FileRecord = {
       ...rest,
       ...(valid ? { thumbnailKey: key } : {}),

@@ -195,12 +195,12 @@ Resources:
             Effect: Allow
             Action:
               - dynamodb:GetItem
-              - dynamodb:BatchGetItem
               - dynamodb:PutItem
               - dynamodb:UpdateItem
               - dynamodb:DeleteItem
-              - dynamodb:ConditionCheckItem
               - dynamodb:Query
+              # Transactional preconditions (folder still exists / unchanged when writing into it).
+              - dynamodb:ConditionCheckItem
             Resource:
               - !GetAtt MetadataTable.Arn
               - !Sub '${MetadataTable.Arn}/index/*'
