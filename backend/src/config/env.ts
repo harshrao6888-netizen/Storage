@@ -97,6 +97,8 @@ const envSchema = z
       .default(16 * 1024 ** 2),
     MULTIPART_SESSION_TTL_HOURS: z.coerce.number().int().min(1).max(72).default(24),
     UPLOAD_URL_TTL_SECONDS: z.coerce.number().int().min(60).max(3600).default(900),
+    // Single-request presigned POST lifetime (cannot be revoked once issued; keep short).
+    UPLOAD_POST_TTL_SECONDS: z.coerce.number().int().min(30).max(900).default(120),
     DOWNLOAD_URL_TTL_SECONDS: z.coerce.number().int().min(30).max(900).default(300),
     MEDIA_URL_TTL_SECONDS: z.coerce.number().int().min(60).max(3600).default(1800),
   })
@@ -140,6 +142,7 @@ export interface AppConfig {
     readonly partSizeBytes: number;
     readonly multipartSessionTtlMs: number;
     readonly uploadUrlTtlSeconds: number;
+    readonly postUrlTtlSeconds: number;
   };
   readonly downloads: {
     /** Downloads and image/PDF previews. */
@@ -188,6 +191,7 @@ export function loadConfig(source: NodeJS.ProcessEnv = process.env): AppConfig {
       partSizeBytes: env.MULTIPART_PART_SIZE_BYTES,
       multipartSessionTtlMs: env.MULTIPART_SESSION_TTL_HOURS * 3_600_000,
       uploadUrlTtlSeconds: env.UPLOAD_URL_TTL_SECONDS,
+      postUrlTtlSeconds: env.UPLOAD_POST_TTL_SECONDS,
     },
     downloads: {
       urlTtlSeconds: env.DOWNLOAD_URL_TTL_SECONDS,

@@ -67,4 +67,14 @@
 
 **Pending (you):** update S3 CORS (`infrastructure/s3-cors.json`, adds PUT + checksum header; **required for files ≥ 100 MB**); optionally add the 7-day abort-incomplete-multipart lifecycle rule (`infrastructure/s3-lifecycle.json`).
 
-## Phase 6: Security review and production readiness ⏳
+## Phase 6: Security review and production readiness ✅ (2026-12-04)
+
+- [x] Independent security audit: 0 critical/high; 1 medium + 5 low + 1 suspected race fixed with regression tests
+- [x] IAM review: production role policy derived from actual SDK calls; template trimmed; doc error (ListBucket condition) corrected
+- [x] S3 review: HTTPS-only bucket policy, CORS, lifecycle; console checklist
+- [x] Production packaging: multi-stage non-root Docker images, Nginx (TLS, HSTS, CSP, security headers), hardened docker-compose
+- [x] End-to-end Playwright test of the full journey on the production web image (no CSP violations)
+- [x] Dependency audits (incl. dev), full-history secret scan, image inspection
+- [x] Deployment guide, monitoring, backup/recovery, open risks documented
+
+**Not done (needs your approval):** any AWS deployment (EC2, prod bucket, prod stack, IAM role, DNS/TLS). See docs/DEPLOYMENT.md.

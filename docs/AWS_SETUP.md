@@ -138,18 +138,17 @@ Phases 1–5 need:
       "Resource": "arn:aws:s3:::<BUCKET>/users/*"
     },
     {
-      "Sid": "BucketHeadAndScopedList",
+      "Sid": "BucketListingForAccurate404s",
       "Effect": "Allow",
       "Action": "s3:ListBucket",
-      "Resource": "arn:aws:s3:::<BUCKET>",
-      "Condition": { "StringLike": { "s3:prefix": ["users/*", ""] } }
+      "Resource": "arn:aws:s3:::<BUCKET>"
     },
     {
       "Sid": "MetadataTable",
       "Effect": "Allow",
       "Action": [
         "dynamodb:GetItem", "dynamodb:PutItem", "dynamodb:UpdateItem", "dynamodb:DeleteItem",
-        "dynamodb:Query", "dynamodb:ConditionCheckItem", "dynamodb:BatchGetItem"
+        "dynamodb:Query", "dynamodb:ConditionCheckItem"
       ],
       "Resource": [
         "arn:aws:dynamodb:<REGION>:<ACCOUNT_ID>:table/PersonalDrive-<env>",
@@ -163,7 +162,8 @@ Phases 1–5 need:
 Notes:
 
 - With `S3_KEY_PREFIX=dev/` locally, use `arn:aws:s3:::<BUCKET>/dev/users/*` for the dev identity. Better still, use a **separate dev bucket** and keep production media out of reach of dev credentials.
-- `s3:ListBucket` covers `HeadBucket` and the future reconciliation script, scoped to the app prefix.
+- `s3:ListBucket` must be **unconditioned**: without it (or with an `s3:prefix` condition, which HeadObject requests don't carry), S3 answers HeadObject on a missing key with 403 instead of 404, and the app would report "not uploaded yet" as a 500. *(Corrected in Phase 6; an earlier version of this doc suggested a prefix condition.)*
+- The production role policy is in [infrastructure/iam/backend-runtime-policy.json](../infrastructure/iam/backend-runtime-policy.json) (docs/DEPLOYMENT.md).
 - **Deliberately excluded:** `s3:DeleteObjectVersion`, `s3:PutBucket*`, `s3:PutObjectAcl`, `s3:GetBucket*`, `dynamodb:Scan`, `dynamodb:DeleteTable`, all IAM actions. Permanently purging old versions is a separate, explicitly approved admin action (see §6).
 - No Cognito IAM permissions are needed: token exchange and JWKS use public HTTPS endpoints.
 

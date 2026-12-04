@@ -1,6 +1,5 @@
 import {
   GetCommand,
-  PutCommand,
   QueryCommand,
   TransactWriteCommand,
   type DynamoDBDocumentClient,
@@ -54,6 +53,17 @@ export interface ProfileDelta {
 
 export type WriteResult = 'OK' | 'CONFLICT';
 
+/**
+ * Transactional precondition on a folder: it must exist, not be in trash and (when `version` is
+ * given) be unchanged since it was read. Used so a write can never land inside a folder that was
+ * trashed/deleted/moved concurrently (e.g. uploads finishing into a deleted folder, or two
+ * opposite folder moves creating a cycle).
+ */
+export interface FolderGuard {
+  folderId: string;
+  version?: number;
+}
+
 type StartKey = Record<string, unknown> | undefined;
 
 export interface MetadataStore {
@@ -61,9 +71,18 @@ export interface MetadataStore {
   getFolder(userId: string, folderId: string): Promise<FolderRecord | null>;
   /** Lists AVAILABLE, non-trashed files using the sparse indexes (never a scan). */
   listFiles(userId: string, query: FileListQuery, startKey?: StartKey): Promise<FileListPage>;
-  createFolder(folder: FolderRecord): Promise<void>;
-  saveFile(next: FileRecord, expectedVersion: number, delta?: ProfileDelta): Promise<WriteResult>;
-  saveFolder(next: FolderRecord, expectedVersion: number): Promise<WriteResult>;
+  createFolder(folder: FolderRecord, guards?: FolderGuard[]): Promise<WriteResult>;
+  saveFile(
+    next: FileRecord,
+    expectedVersion: number,
+    delta?: ProfileDelta,
+    guards?: FolderGuard[],
+  ): Promise<WriteResult>;
+  saveFolder(
+    next: FolderRecord,
+    expectedVersion: number,
+    guards?: FolderGuard[],
+  ): Promise<WriteResult>;
   deleteFile(file: FileRecord, delta?: ProfileDelta): Promise<WriteResult>;
   deleteFolder(folder: FolderRecord): Promise<WriteResult>;
   /** Non-trashed child folders (and files when includeFiles) of a parent. */
@@ -158,6 +177,27 @@ function profileUpdate(
 
 const DATE_LOW = (d: string) => `${d}T00:00:00.000Z`;
 const DATE_HIGH = (d: string) => `${d}T23:59:59.999Z#￿`;
+function guardItems(table: string, userId: string, guards: FolderGuard[] = []) {
+  return guards
+    .filter((g) => g.folderId !== 'ROOT')
+    .map((g) => ({
+      ConditionCheck: {
+        TableName: table,
+        Key: keys.folder(userId, g.folderId),
+        ConditionExpression:
+          g.version === undefined
+            ? 'attribute_exists(PK) AND attribute_not_exists(deletedAt)'
+            : 'attribute_exists(PK) AND attribute_not_exists(deletedAt) AND #version = :v',
+        ...(g.version === undefined
+          ? {}
+          : {
+              ExpressionAttributeNames: { '#version': 'version' },
+              ExpressionAttributeValues: { ':v': g.version },
+            }),
+      },
+    }));
+}
+
 const VERSION_CONDITION = {
   ConditionExpression: 'attribute_exists(PK) AND #version = :expected AND #owner = :owner',
   ExpressionAttributeNames: { '#version': 'version', '#owner': 'userId' },
@@ -262,9 +302,9 @@ export class DynamoMetadataStore implements MetadataStore {
     return { items, lastKey: out.LastEvaluatedKey };
   }
 
-  async createFolder(folder: FolderRecord): Promise<void> {
-    await this.db.send(
-      new PutCommand({
+  async createFolder(folder: FolderRecord, guards?: FolderGuard[]): Promise<WriteResult> {
+    const put = {
+      Put: {
         TableName: this.table,
         Item: {
           ...keys.folder(folder.userId, folder.folderId),
@@ -273,11 +313,27 @@ export class DynamoMetadataStore implements MetadataStore {
           ...folderIndexAttributes(folder),
         },
         ConditionExpression: 'attribute_not_exists(PK)',
-      }),
-    );
+      },
+    };
+    try {
+      await this.db.send(
+        new TransactWriteCommand({
+          TransactItems: [put, ...guardItems(this.table, folder.userId, guards)],
+        }),
+      );
+      return 'OK';
+    } catch (err) {
+      if (isConflict(err)) return 'CONFLICT';
+      throw err;
+    }
   }
 
-  async saveFile(next: FileRecord, expectedVersion: number, delta?: ProfileDelta) {
+  async saveFile(
+    next: FileRecord,
+    expectedVersion: number,
+    delta?: ProfileDelta,
+    guards?: FolderGuard[],
+  ) {
     const put = {
       Put: {
         TableName: this.table,
@@ -294,7 +350,13 @@ export class DynamoMetadataStore implements MetadataStore {
     const profile = profileUpdate(this.table, next.userId, delta, next.updatedAt);
     try {
       await this.db.send(
-        new TransactWriteCommand({ TransactItems: profile ? [put, profile] : [put] }),
+        new TransactWriteCommand({
+          TransactItems: [
+            put,
+            ...(profile ? [profile] : []),
+            ...guardItems(this.table, next.userId, guards),
+          ],
+        }),
       );
       return 'OK' as const;
     } catch (err) {
@@ -303,19 +365,24 @@ export class DynamoMetadataStore implements MetadataStore {
     }
   }
 
-  async saveFolder(next: FolderRecord, expectedVersion: number) {
+  async saveFolder(next: FolderRecord, expectedVersion: number, guards?: FolderGuard[]) {
+    const put = {
+      Put: {
+        TableName: this.table,
+        Item: {
+          ...keys.folder(next.userId, next.folderId),
+          entity: 'FOLDER',
+          ...next,
+          ...folderIndexAttributes(next),
+        },
+        ...VERSION_CONDITION,
+        ExpressionAttributeValues: { ':expected': expectedVersion, ':owner': next.userId },
+      },
+    };
     try {
       await this.db.send(
-        new PutCommand({
-          TableName: this.table,
-          Item: {
-            ...keys.folder(next.userId, next.folderId),
-            entity: 'FOLDER',
-            ...next,
-            ...folderIndexAttributes(next),
-          },
-          ...VERSION_CONDITION,
-          ExpressionAttributeValues: { ':expected': expectedVersion, ':owner': next.userId },
+        new TransactWriteCommand({
+          TransactItems: [put, ...guardItems(this.table, next.userId, guards)],
         }),
       );
       return 'OK' as const;

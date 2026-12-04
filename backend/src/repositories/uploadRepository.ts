@@ -2,6 +2,7 @@ import {
   GetCommand,
   QueryCommand,
   TransactWriteCommand,
+  UpdateCommand,
   type DynamoDBDocumentClient,
 } from '@aws-sdk/lib-dynamodb';
 import type { FileCategory, FileRecord, UploadSessionRecord } from '../types/models.ts';
@@ -18,11 +19,21 @@ import { fileIndexAttributes, keys } from './keys.ts';
 export interface UploadStore {
   reserve(input: ReserveInput): Promise<'OK' | 'QUOTA_EXCEEDED'>;
   getSession(userId: string, uploadSessionId: string): Promise<UploadSessionRecord | null>;
-  /** Returns the AVAILABLE file, or 'NOT_PENDING' if another request already changed its state. */
-  finalize(input: FinalizeInput): Promise<FileRecord | 'NOT_PENDING'>;
+  /**
+   * Returns the AVAILABLE file; 'NOT_PENDING' if another request already changed its state;
+   * 'FOLDER_GONE' if the destination folder was trashed/deleted meanwhile (nothing written).
+   */
+  finalize(input: FinalizeInput): Promise<FileRecord | 'NOT_PENDING' | 'FOLDER_GONE'>;
   /** Returns true if this call performed the transition (false = already released/completed). */
   release(input: ReleaseInput): Promise<boolean>;
   listStaleSessions(userId: string, nowIso: string, max: number): Promise<UploadSessionRecord[]>;
+  /**
+   * Released (aborted/expired/failed) single-request sessions whose upload window has closed and
+   * that have not been cleaned yet: their key may hold bytes re-uploaded with a still-valid POST
+   * policy after release, so it is checked and deleted once more.
+   */
+  listCleanupSessions(userId: string, nowIso: string, max: number): Promise<UploadSessionRecord[]>;
+  markCleaned(userId: string, uploadSessionId: string, nowIso: string): Promise<void>;
 }
 
 export interface ReserveInput {
@@ -155,7 +166,7 @@ export class DynamoUploadStore implements UploadStore {
     return record.userId === userId ? record : null;
   }
 
-  async finalize(input: FinalizeInput): Promise<FileRecord | 'NOT_PENDING'> {
+  async finalize(input: FinalizeInput): Promise<FileRecord | 'NOT_PENDING' | 'FOLDER_GONE'> {
     const { file, session, actualSizeBytes, versionId, nowIso } = input;
     const available: FileRecord = {
       ...file,
@@ -173,6 +184,7 @@ export class DynamoUploadStore implements UploadStore {
       '#version': 'version',
       '#size': 'sizeBytes',
       '#owner': 'userId',
+      '#folder': 'folderId',
     };
     const values: Record<string, unknown> = {
       ':available': 'AVAILABLE',
@@ -181,12 +193,14 @@ export class DynamoUploadStore implements UploadStore {
       ':one': 1,
       ':size': actualSizeBytes,
       ':owner': file.userId,
+      ':folder': available.folderId,
     };
     const sets = [
       '#status = :available',
       '#updatedAt = :now',
       '#version = #version + :one',
       '#size = :size',
+      '#folder = :folder',
     ];
     if (versionId) {
       names['#vid'] = 's3VersionId';
@@ -250,13 +264,30 @@ export class DynamoUploadStore implements UploadStore {
                 },
               },
             },
+            // The destination folder must still exist and not be in trash.
+            ...(available.folderId === 'ROOT'
+              ? []
+              : [
+                  {
+                    ConditionCheck: {
+                      TableName: this.table,
+                      Key: keys.folder(file.userId, available.folderId),
+                      ConditionExpression:
+                        'attribute_exists(PK) AND attribute_not_exists(deletedAt)',
+                    },
+                  },
+                ]),
           ],
         }),
       );
       return available;
     } catch (err) {
-      if (isTxConditionFailure(err) && reasons(err).includes('ConditionalCheckFailed')) {
-        return 'NOT_PENDING';
+      if (isTxConditionFailure(err)) {
+        const r = reasons(err);
+        if (r[0] === 'ConditionalCheckFailed' || r[2] === 'ConditionalCheckFailed')
+          return 'NOT_PENDING';
+        if (r[3] === 'ConditionalCheckFailed') return 'FOLDER_GONE';
+        if (r.includes('ConditionalCheckFailed')) return 'NOT_PENDING';
       }
       throw err;
     }
@@ -353,5 +384,60 @@ export class DynamoUploadStore implements UploadStore {
       if (!startKey) break;
     }
     return found;
+  }
+
+  async listCleanupSessions(userId: string, nowIso: string, max: number) {
+    const found: UploadSessionRecord[] = [];
+    let startKey: Record<string, unknown> | undefined;
+    for (let page = 0; page < 5 && found.length < max; page++) {
+      const out = await this.db.send(
+        new QueryCommand({
+          TableName: this.table,
+          KeyConditionExpression: 'PK = :pk AND begins_with(SK, :prefix)',
+          FilterExpression:
+            '#status IN (:aborted, :expired, :failed) AND #expiresAt < :now AND attribute_not_exists(#cleanedAt) AND (attribute_not_exists(#method) OR #method = :post)',
+          ExpressionAttributeNames: {
+            '#status': 'status',
+            '#expiresAt': 'expiresAt',
+            '#cleanedAt': 'cleanedAt',
+            '#method': 'method',
+          },
+          ExpressionAttributeValues: {
+            ':pk': keys.profile(userId).PK,
+            ':prefix': 'UPLOAD#',
+            ':aborted': 'ABORTED',
+            ':expired': 'EXPIRED',
+            ':failed': 'FAILED',
+            ':now': nowIso,
+            ':post': 'POST',
+          },
+          ExclusiveStartKey: startKey,
+          Limit: 100,
+        }),
+      );
+      for (const item of out.Items ?? []) {
+        if (found.length >= max) break;
+        const rec = Object.fromEntries(
+          Object.entries(item).filter(([k]) => !SESSION_INTERNAL.has(k)),
+        ) as unknown as UploadSessionRecord;
+        if (rec.userId === userId) found.push(rec);
+      }
+      startKey = out.LastEvaluatedKey;
+      if (!startKey) break;
+    }
+    return found;
+  }
+
+  async markCleaned(userId: string, uploadSessionId: string, nowIso: string): Promise<void> {
+    await this.db.send(
+      new UpdateCommand({
+        TableName: this.table,
+        Key: keys.upload(userId, uploadSessionId),
+        UpdateExpression: 'SET #cleanedAt = :now',
+        ConditionExpression: 'attribute_exists(PK)',
+        ExpressionAttributeNames: { '#cleanedAt': 'cleanedAt' },
+        ExpressionAttributeValues: { ':now': nowIso },
+      }),
+    );
   }
 }

@@ -89,7 +89,7 @@ describe('POST /uploads/initiate', () => {
       contentType: 'image/jpeg',
       sizeBytes: JPEG.length,
       checksumSha256: sha(JPEG),
-      expiresInSeconds: 900,
+      expiresInSeconds: 120, // single POST policies are short-lived (cannot be revoked)
     });
     expect(stores.users.profiles.get(USER_A)).toMatchObject({
       storageReservedBytes: JPEG.length,

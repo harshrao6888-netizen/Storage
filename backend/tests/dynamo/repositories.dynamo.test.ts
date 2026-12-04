@@ -76,7 +76,7 @@ async function uploadAvailable(
   const { file, session } = pending(userId, name, size, category);
   expect(await uploads.reserve({ limitBytes: LIMIT * 100, file, session })).toBe('OK');
   const done = await uploads.finalize({ file, session, actualSizeBytes: size, nowIso: nextIso() });
-  if (done === 'NOT_PENDING') throw new Error('unexpected');
+  if (done === 'NOT_PENDING' || done === 'FOLDER_GONE') throw new Error('unexpected');
   return done;
 }
 

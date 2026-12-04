@@ -92,13 +92,40 @@ Browser ↔ Nginx/API (untrusted input) · API ↔ AWS (trusted via IAM) · Brow
 - **Thumbnails:** generated in the browser by canvas re-encoding (EXIF/GPS dropped, nothing sent to third parties). Uploaded with a presigned POST pinned to a fixed per-file key, `image/webp`, exact size ≤ 512 KB, SHA-256 and SSE-S3. Verified (including the WebP signature) before use, served only to the owner via short-lived redirects, and deleted with the file.
 - **Browser-reported media metadata** (dimensions, duration) is range-validated and only ever displayed. It's never used for security decisions.
 
+## Phase 6 security review (2026-12-04)
+
+**Method:** an independent read-only audit of the whole codebase, done by a separate reviewer without my conclusions. Every finding was verified and fixed with a regression test. That was followed by an IAM review derived from the actual SDK calls, a full git-history secret scan, dependency audits, image inspection, and an end-to-end browser test against the production web image.
+
+**Result:** no critical or high findings. Access control (IDOR), authentication, sessions, CSRF, injection and XSS held up under independent tracing.
+
+| # | Severity | Finding | Fix (tested) |
+|---|---|---|---|
+| 1 | Medium | A presigned POST policy can be reused after abort/rejection (unrevocable) → storage outside quota | Single-upload policy lifetime 15 min → **2 min**; sweep re-deletes the key of every released single upload once its window closes (`listCleanupSessions`) |
+| 2 | Low | Two outstanding thumbnail policies → unverified bytes could replace a verified thumbnail | At most one thumbnail policy per file at a time (`thumbnailPolicyExpiresAt`), lifetime 2 min; a failed verification also clears the old `thumbnailKey` |
+| 3 | Low | `GET /folders/ROOT` → 500 | 404 |
+| 4 | Low | Lone UTF-16 surrogate in a name → download 500 | `toWellFormed()` in name sanitization and Content-Disposition |
+| 5 | Low | Upload finishing into a concurrently trashed/deleted folder (or a move racing a trash) → orphaned file still using quota | DynamoDB `ConditionCheck` that the destination folder exists and isn't trashed (finalize, file move, folder create); uploads fall back to My Drive |
+| 6 | Low | Moving a deep subtree could exceed 50 levels → unreachable folders | Subtree height included in the depth check |
+| S2 | Low | Two opposite concurrent folder moves could create a cycle | Moves guard the destination's whole ancestor chain by version in the same transaction. The test was shown to **fail without the fix** and pass with it |
+| — | Info | IAM docs suggested a prefix-conditioned `s3:ListBucket`, which breaks HeadObject 404s | Corrected; production policy derived from actual SDK calls |
+| — | Info | CSP not shipped | Production Nginx CSP + security headers shipped and verified in a real browser |
+
+Accepted (documented, not fixed):
+- Cascades on very large folders run per request up to 20,000 items, are resumable, and only affect the caller's own account.
+- `TRUST_PROXY` must match the real proxy hop count, or the per-IP rate limits can be bypassed (compose sets it to 1).
+- A cross-site navigation to `/auth/callback?error=…` can cancel an in-progress login (nuisance only).
+- Re-POSTing identical verified bytes within the 2-minute window creates duplicate S3 *versions* of the same content. This is bounded; a `NoncurrentVersionExpiration` lifecycle rule (your decision, AWS_SETUP.md §6) removes them.
+
 ## Known limitations and open risks
 
 - **Cognito and DynamoDB are not deployed yet.** The complete login has only been tested against a real `aws-jwt-verify` verifier with locally signed tokens and a fake token endpoint, never against live Cognito. Verify a real sign-in after deployment.
 - **Cognito session vs app session:** after app logout we also call Cognito `/logout`. If that step is skipped (e.g. the tab is closed), the Cognito SSO cookie (~1 h) could allow a silent re-login on the same browser. MFA protects other devices.
 - **The session store is the database:** anyone with DynamoDB write access to the table could forge sessions. Keep table access limited to the backend identity.
 - **`SESSION_SECRET` rotation** invalidates CSRF tokens (users must reload) but not sessions.
-- **Bucket posture unverified by the app.** The backend IAM identity cannot read bucket configuration (good least privilege), so encryption, Block Public Access, ACL state, versioning, CORS and lifecycle must be confirmed manually (see AWS_SETUP.md).
+- **Bucket posture is verified manually only.** The backend IAM identity cannot read bucket configuration (good least privilege), so encryption, Block Public Access, ACL state, versioning, CORS and lifecycle must be confirmed in the console (AWS_SETUP.md, DEPLOYMENT.md).
+- **CSP allows `'unsafe-inline'` styles** (runtime-injected UI styles). Scripts are `'self'` only.
+- **No reconciliation job yet** for objects without metadata (beyond the per-user sweeps); a scheduled S3-vs-DynamoDB comparison is future work.
+- **No WAF / DDoS layer** in front of the single EC2 instance (CloudFront/WAF are paid add-ons).
 - **Long-lived access keys** are used for local development. Rotate them if they ever leave this machine, and replace them with an IAM role on EC2.
 - The rate limiter is in-memory (single instance only).
 - **No malware scanning.** Files are *not* malware-scanned. The signature check only confirms the file *type*; it does not detect malicious content inside a valid file. A quarantine status and scanning hook are planned (see below).

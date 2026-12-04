@@ -274,14 +274,12 @@ describe('thumbnails', () => {
     expect((await ctx.as(ctx.b).get(`/files/${f.id}/thumbnail`)).status).toBe(404);
 
     const pdf = Buffer.concat([Buffer.from('%PDF-1.7\n'), Buffer.alloc(100)]);
-    const init = await ctx
-      .as(ctx.a)
-      .post('/uploads/initiate', {
-        fileName: 'd.pdf',
-        sizeBytes: pdf.length,
-        mimeType: '',
-        checksumSha256: sha(pdf),
-      });
+    const init = await ctx.as(ctx.a).post('/uploads/initiate', {
+      fileName: 'd.pdf',
+      sizeBytes: pdf.length,
+      mimeType: '',
+      checksumSha256: sha(pdf),
+    });
     ctx.stores.storage.put(init.body.data.fields.key, pdf);
     const doc = (await ctx.as(ctx.a).post(`/uploads/${init.body.data.uploadId}/complete`)).body.data
       .file;
@@ -292,5 +290,99 @@ describe('thumbnails', () => {
           .post(`/files/${doc.id}/thumbnail`, { sizeBytes: WEBP.length, checksumSha256: sha(WEBP) })
       ).status,
     ).toBe(415);
+  });
+});
+
+describe('security review regressions', () => {
+  it('#1: re-uploads after abort are deleted once the POST window closes', async () => {
+    let t = Date.now();
+    const built = buildTestApp({ S3_KEY_PREFIX: 'dev/' }, { now: () => t });
+    const a = await signIn(built.services, USER_A);
+    const post = (path: string, body: object = {}) =>
+      request(built.app)
+        .post(`/api/v1${path}`)
+        .set('Cookie', a.cookie)
+        .set('Origin', APP_ORIGIN)
+        .set('X-CSRF-Token', a.csrfToken)
+        .send(body);
+    const init = (
+      await post('/uploads/initiate', {
+        fileName: 'p.jpg',
+        sizeBytes: JPEG.length,
+        mimeType: 'image/jpeg',
+        checksumSha256: sha(JPEG),
+      })
+    ).body.data;
+    expect(built.stores.storage.posts.at(-1)?.expiresInSeconds).toBe(120);
+    await post(`/uploads/${init.uploadId}/abort`);
+    // Attacker re-uses the still-valid POST policy after abort.
+    built.stores.storage.put(init.fields.key, JPEG);
+    t += 20 * 60_000; // past the POST window + grace, within the session idle limit
+    await post('/uploads/initiate', {
+      fileName: 'q.jpg',
+      sizeBytes: JPEG.length,
+      mimeType: 'image/jpeg',
+      checksumSha256: sha(JPEG),
+    }); // triggers the sweep
+    expect(await built.stores.storage.head(init.fields.key)).toBeNull();
+    expect(
+      built.stores.storage.deleted.filter((k) => k === init.fields.key).length,
+    ).toBeGreaterThanOrEqual(2);
+  });
+
+  it('#2: only one thumbnail policy at a time; a failed check clears the old thumbnail', async () => {
+    const ctx = await setup({ MAX_SINGLE_UPLOAD_BYTES: String(100 * MIB) });
+    const init = await ctx.as(ctx.a).post('/uploads/initiate', {
+      fileName: 'p.jpg',
+      sizeBytes: JPEG.length,
+      mimeType: 'image/jpeg',
+      checksumSha256: sha(JPEG),
+    });
+    ctx.stores.storage.put(init.body.data.fields.key, JPEG);
+    const f = (await ctx.as(ctx.a).post(`/uploads/${init.body.data.uploadId}/complete`)).body.data
+      .file;
+    const first = await ctx
+      .as(ctx.a)
+      .post(`/files/${f.id}/thumbnail`, { sizeBytes: WEBP.length, checksumSha256: sha(WEBP) });
+    expect(first.status).toBe(200);
+    const second = await ctx
+      .as(ctx.a)
+      .post(`/files/${f.id}/thumbnail`, { sizeBytes: WEBP.length, checksumSha256: sha(WEBP) });
+    expect(second.status).toBe(409);
+    // Verified thumbnail, then a later failing attempt must not leave a dangling thumbnailKey.
+    const key = ctx.stores.storage.posts.at(-1)!.key;
+    ctx.stores.storage.put(key, WEBP);
+    expect(
+      (await ctx.as(ctx.a).post(`/files/${f.id}/thumbnail/complete`)).body.data.hasThumbnail,
+    ).toBe(true);
+    const rec = ctx.stores.metadata.files.get(`${USER_A}/${f.id}`)!;
+    rec.thumbnailPolicyExpiresAt = new Date(Date.now() - 1000).toISOString();
+    await ctx
+      .as(ctx.a)
+      .post(`/files/${f.id}/thumbnail`, { sizeBytes: JPEG.length, checksumSha256: sha(JPEG) });
+    ctx.stores.storage.put(key, JPEG);
+    expect((await ctx.as(ctx.a).post(`/files/${f.id}/thumbnail/complete`)).status).toBe(422);
+    expect((await ctx.as(ctx.a).get(`/files/${f.id}`)).body.data.hasThumbnail).toBe(false);
+  });
+
+  it('#3: GET /folders/ROOT is a clean 404, not a 500', async () => {
+    const ctx = await setup();
+    const res = await ctx.as(ctx.a).get('/folders/ROOT');
+    expect(res.status).toBe(404);
+  });
+
+  it('#4: lone surrogates in names are neutralised and downloads still work', async () => {
+    const ctx = await setup({ MAX_SINGLE_UPLOAD_BYTES: String(100 * MIB) });
+    const init = await ctx.as(ctx.a).post('/uploads/initiate', {
+      fileName: 'a\ud800b.jpg',
+      sizeBytes: JPEG.length,
+      mimeType: 'image/jpeg',
+      checksumSha256: sha(JPEG),
+    });
+    ctx.stores.storage.put(init.body.data.fields.key, JPEG);
+    const f = (await ctx.as(ctx.a).post(`/uploads/${init.body.data.uploadId}/complete`)).body.data
+      .file;
+    expect(f.name).toBe('a�b.jpg');
+    expect((await ctx.as(ctx.a).get(`/files/${f.id}/download`)).status).toBe(302);
   });
 });
