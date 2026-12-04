@@ -1,5 +1,11 @@
 import { Router } from 'express';
 import { createAuthRouter } from '../controllers/authController.ts';
+import {
+  createFileOrganisationRouter,
+  createFolderRouter,
+  createTrashRouter,
+  createViewsRouter,
+} from '../controllers/driveController.ts';
 import { createFileRouter, createUploadRouter } from '../controllers/fileController.ts';
 import { getHealth } from '../controllers/healthController.ts';
 import { getStorage } from '../controllers/storageController.ts';
@@ -26,8 +32,10 @@ export function createApiRouter(services: AppServices): Router {
   );
   protectedRoutes.get('/storage', getStorage(services));
   protectedRoutes.use('/uploads', createUploadRouter(services));
-  protectedRoutes.use('/files', createFileRouter(services));
-  // Phase 4+: folders, trash, search, recent, starred are mounted here.
+  protectedRoutes.use('/files', createFileRouter(services), createFileOrganisationRouter(services));
+  protectedRoutes.use('/folders', createFolderRouter(services));
+  protectedRoutes.use('/trash', createTrashRouter(services));
+  protectedRoutes.use(createViewsRouter(services));
 
   router.use(protectedRoutes);
   return router;

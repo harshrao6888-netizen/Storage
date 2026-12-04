@@ -67,6 +67,58 @@ export interface ListMeta {
   nextCursor?: string
 }
 
+/** 'ROOT' or a folder uuid. */
+export type FolderId = string
+
+export const ROOT_FOLDER_ID = 'ROOT'
+
+export interface FolderDto {
+  id: string
+  name: string
+  parentId: FolderId
+  createdAt: string
+  updatedAt: string
+}
+
+export interface Breadcrumb {
+  id: string
+  name: string
+}
+
+export interface FolderContents {
+  /** Null for ROOT. */
+  folder: FolderDto | null
+  /** Ancestors from the top to the current folder (root excluded). */
+  breadcrumbs: Breadcrumb[]
+  /** All subfolders; only on the first page. */
+  folders: FolderDto[]
+  files: FileDto[]
+}
+
+export interface TrashItemDto {
+  type: 'file' | 'folder'
+  id: string
+  name: string
+  deletedAt: string
+  originalParentId: FolderId
+  sizeBytes?: number
+  mimeType?: string
+  category?: FileCategory
+}
+
+export interface RestoreResult {
+  type: 'file' | 'folder'
+  restoredTo: FolderId
+}
+
+export interface PermanentDeleteResult {
+  deletedFiles: number
+  deletedFolders: number
+  versionsRetained: boolean
+}
+
+export type SearchResultDto = ({ type: 'file' } & FileDto) | ({ type: 'folder' } & FolderDto)
+
 export interface UploadPolicyEntry {
   extension: string
   mimeTypes: string[]
@@ -84,7 +136,8 @@ export interface InitiateUploadRequest {
   mimeType: string
   /** Base64 (standard, padded) SHA-256 of the file bytes. */
   checksumSha256: string
-  folderId?: 'ROOT'
+  /** 'ROOT' or a folder uuid. */
+  folderId?: string
 }
 
 export interface InitiateUploadResponse {

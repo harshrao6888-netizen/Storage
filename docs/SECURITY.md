@@ -74,6 +74,17 @@ Browser ↔ Nginx/API (untrusted input) · API ↔ AWS (trusted via IAM) · Brow
 - **Idempotent completion and abort;** lazy sweep of abandoned uploads (finalizes lost completions, releases expired reservations).
 - **Per-user upload-initiation limit** (1000 / 15 min).
 
+## Controls implemented in Phase 4
+
+- **Ownership on every organisation operation** (rename, move, star, trash, restore, permanent delete, folder contents, search). The partition is derived from the session; foreign, missing and trashed ids all return 404. Verified via HTTP against the real DynamoDB repositories, including 12 cross-user attempts.
+- **No circular folders:** a move is rejected if the destination is the folder itself or any of its descendants (ancestor walk, bounded at 50 levels, which also caps nesting depth).
+- **Optimistic concurrency:** every write is conditional on the version read, so concurrent edits return 409 instead of silently overwriting.
+- **Mass-assignment protection:** strict schemas, so status, keys, owner, size and deletion fields can never be set by clients.
+- **Extension-preserving renames:** a rename cannot change how a file is served or downloaded (e.g. into `.html`).
+- **Deletion safety:** trash first; permanent delete only with `{ "confirm": true }` and only for top-level trash entries. S3 is deleted before metadata (no orphans). There is no automatic purge.
+- **Honest deletion reporting:** with versioning enabled, permanent delete reports `versionsRetained: true`; the UI must not claim destruction (see PRIVACY.md).
+- **Bounded search:** substring search runs within the user's own name index (never a table scan) and evaluates at most ~2000 names per request.
+
 ## Known limitations and open risks
 
 - **Cognito and DynamoDB are not deployed yet.** The complete login has only been tested against a real `aws-jwt-verify` verifier with locally signed tokens and a fake token endpoint, never against live Cognito. Verify a real sign-in after deployment.
@@ -87,6 +98,8 @@ Browser ↔ Nginx/API (untrusted input) · API ↔ AWS (trusted via IAM) · Brow
 - **Presigned URLs are bearer tokens** until they expire (≤ 15 min upload, ≤ 30 min playback). Anyone who obtains one in that window can use it.
 - **With S3 versioning on,** deleting a rejected or aborted object leaves a delete marker and a noncurrent version until lifecycle or an admin purges it.
 - Files over 100 MB are not supported until multipart upload (Phase 5).
+- **Cascades are not atomic.** Trashing, restoring or deleting a large folder is a sequence of per-item transactions. Counters stay consistent per item, and every operation is resumable by repeating it, but a crash mid-way leaves a partially processed tree until the action is repeated.
+- **Search cost grows with library size** (substring filter over the user's name index). A dedicated search service would be a paid add-on.
 
 ## Future malware-scanning design (not implemented)
 

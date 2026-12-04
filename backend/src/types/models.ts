@@ -49,6 +49,11 @@ export interface FileRecord {
   createdAt: string;
   updatedAt: string;
   deletedAt?: string;
+  /**
+   * Set while in trash: the id of the item the user actually trashed. Equal to this item's own
+   * id for a top-level trash entry; a folder's id for items trashed together with that folder.
+   */
+  trashRootId?: string;
   /** Optimistic-locking counter. */
   version: number;
 }
@@ -62,6 +67,8 @@ export interface FolderRecord {
   createdAt: string;
   updatedAt: string;
   deletedAt?: string;
+  /** See FileRecord.trashRootId. */
+  trashRootId?: string;
   version: number;
 }
 
@@ -98,7 +105,8 @@ export type AuditAction =
   | 'FOLDER_CREATE'
   | 'FOLDER_UPDATE'
   | 'FOLDER_TRASH'
-  | 'FOLDER_RESTORE';
+  | 'FOLDER_RESTORE'
+  | 'FOLDER_DELETE_PERMANENT';
 
 export interface AuditEvent {
   eventId: string;

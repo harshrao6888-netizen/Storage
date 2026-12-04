@@ -10,6 +10,10 @@ export interface ListFilesParams {
   category?: FileCategory
   limit?: number
   cursor?: string
+  /** YYYY-MM-DD, inclusive. Only honoured with date sort or a category. */
+  from?: string
+  /** YYYY-MM-DD, inclusive. */
+  to?: string
 }
 
 export interface FilesPage {
@@ -25,13 +29,60 @@ export async function listFiles(params: ListFilesParams, signal?: AbortSignal): 
   if (params.category) query.set('category', params.category)
   if (params.limit) query.set('limit', String(params.limit))
   if (params.cursor) query.set('cursor', params.cursor)
-  const { data, meta } = await apiFetchWithMeta<FileDto[], ListMeta>(`/files?${query}`, {
+  if (params.from) query.set('from', params.from)
+  if (params.to) query.set('to', params.to)
+  return fetchFilesPage(`/files?${query}`, signal)
+}
+
+export function cursorFrom(meta: ListMeta): string | undefined {
+  return typeof meta.nextCursor === 'string' && meta.nextCursor ? meta.nextCursor : undefined
+}
+
+async function fetchFilesPage(path: string, signal?: AbortSignal): Promise<FilesPage> {
+  const { data, meta } = await apiFetchWithMeta<FileDto[], ListMeta>(path, {
     method: 'GET',
     signal,
   })
-  const nextCursor =
-    typeof meta.nextCursor === 'string' && meta.nextCursor ? meta.nextCursor : undefined
-  return { files: Array.isArray(data) ? data : [], nextCursor }
+  return { files: Array.isArray(data) ? data : [], nextCursor: cursorFrom(meta) }
+}
+
+export interface PageParams {
+  limit?: number
+  cursor?: string
+}
+
+export function pageQuery({ limit, cursor }: PageParams): URLSearchParams {
+  const query = new URLSearchParams()
+  if (limit) query.set('limit', String(limit))
+  if (cursor) query.set('cursor', cursor)
+  return query
+}
+
+/** Recently uploaded or modified files, newest first. */
+export function listRecent(params: PageParams, signal?: AbortSignal): Promise<FilesPage> {
+  return fetchFilesPage(`/recent?${pageQuery(params)}`, signal)
+}
+
+export function listStarred(params: PageParams, signal?: AbortSignal): Promise<FilesPage> {
+  return fetchFilesPage(`/starred?${pageQuery(params)}`, signal)
+}
+
+export interface UpdateFileBody {
+  name?: string
+  folderId?: string
+  isStarred?: boolean
+}
+
+export function updateFile(id: string, body: UpdateFileBody): Promise<FileDto> {
+  return apiFetch<FileDto>(`/files/${encodeURIComponent(id)}`, {
+    method: 'PATCH',
+    body: JSON.stringify(body),
+  })
+}
+
+/** Soft delete: moves the file to trash. */
+export function trashFile(id: string): Promise<{ trashed: true }> {
+  return apiFetch<{ trashed: true }>(`/files/${encodeURIComponent(id)}`, { method: 'DELETE' })
 }
 
 export function getFile(id: string, signal?: AbortSignal): Promise<FileDto> {

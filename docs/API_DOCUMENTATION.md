@@ -127,13 +127,37 @@ No S3 keys, checksums or version ids are ever returned.
 
 Presigned responses carry `Cache-Control: private, no-store`. Redirect responses are `no-store` with `Referrer-Policy: no-referrer`.
 
-## Planned (all require an authenticated session; state-changing calls require `X-CSRF-Token`)
+### Folders and organisation (session; mutations need CSRF; all bodies strict)
+
+```ts
+FolderDto    = { id, name, parentId /* 'ROOT' | uuid */, createdAt, updatedAt }
+TrashItemDto = { type: 'file'|'folder', id, name, deletedAt, originalParentId, sizeBytes?, mimeType?, category? }
+```
+
+| Method & path | Body / query | Result |
+|---|---|---|
+| `POST /folders` | `{ name, parentId = 'ROOT' }` | `201 FolderDto` |
+| `GET /folders?parentId=` | | `FolderDto[]` (subfolders, by name) |
+| `GET /folders/:id` | | `{ folder, breadcrumbs: [{id,name}] }` |
+| `GET /folders/:id/contents` (`:id` may be `ROOT`) | `sort=name\|date\|size&order&limit&cursor` | `{ folder \| null, breadcrumbs, folders /* first page only */, files }` + `meta.nextCursor` |
+| `PATCH /folders/:id` | `{ name?, parentId? }` | `FolderDto`; **409** if moving into itself or a descendant, or on a concurrent change; 404 for a missing/foreign/trashed target |
+| `DELETE /folders/:id` | | `{ trashed: true }`: the folder **and everything inside** go to trash (idempotent; repeating resumes an interrupted cascade) |
+| `PATCH /files/:id` | `{ name?, folderId?, isStarred? }` | `FileDto`. Renames keep the original extension (`evil.html` → `evil.html.jpg`) |
+| `DELETE /files/:id` | | `{ trashed: true }` (soft delete) |
+| `GET /trash` | `limit&cursor` | `TrashItemDto[]`, newest first, top-level entries only |
+| `POST /trash/:id/restore` | `{}` | `{ type, restoredTo }`: original folder, or `ROOT` if that folder is gone |
+| `DELETE /trash/:id/permanent` | `{ "confirm": true }` (required) | `{ deletedFiles, deletedFolders, versionsRetained }` |
+| `GET /search` | `q` (1–100 chars), `category?`, `limit`, `cursor` | Mixed `({type:'file'} & FileDto \| {type:'folder'} & FolderDto)[]`. Case-insensitive substring match; a page may hold fewer than `limit` results while `nextCursor` is present |
+| `GET /recent`, `GET /starred` | `limit&cursor` | `FileDto[]` |
+| `GET /files` | adds `from`/`to` (YYYY-MM-DD, both required, `sort=date` or `category`) | upload-date filter via index key ranges |
+
+**`versionsRetained: true`** means the bucket is versioned. S3 kept a recoverable earlier version behind a delete marker, which the backend deliberately cannot destroy (no `s3:DeleteObjectVersion`). Clients must not describe this as "permanently destroyed".
+
+Cascade operations are bounded at 20,000 items per request; repeat the request to continue a larger tree.
+
+## Planned
 
 | Phase | Method & path | Purpose |
 |---|---|---|
 | 5 | `POST /uploads/:id/parts/presign` | Multipart upload parts (files > 100 MB) |
-| 4 | `PATCH /files/:id` | `{ displayName?, folderId?, isStarred? }`. Allow-listed fields only (no mass assignment) |
-| 4 | `DELETE /files/:id` | Move to trash (soft delete) |
-| 4 | `POST/GET /folders`, `GET/PATCH/DELETE /folders/:id`, `GET /folders/:id/contents` | Folder CRUD + paginated contents |
-| 4 | `GET /trash`, `POST /trash/:id/restore`, `DELETE /trash/:id/permanent` | Trash (permanent delete requires `{ "confirm": true }`) |
-| 4 | `GET /search?q=`, `GET /recent`, `GET /starred` | Search and views |
+| 5 | `GET /files/:id/thumbnail` | Private thumbnails |

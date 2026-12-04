@@ -169,7 +169,19 @@ Notes:
 ## 6. Versioning and backup (recommended)
 
 - **Versioning ON:** a `DeleteObject` without a version id only adds a *delete marker*. Earlier versions remain and keep costing storage, and the data is recoverable. Without `s3:DeleteObjectVersion`, the app cannot destroy versions. The UI will therefore say "Deleted from your drive (recoverable by the account owner until old versions are purged)" and **not** "permanently destroyed".
-- **True destruction** requires deleting each specific version id, either through an approved admin process or a lifecycle `NoncurrentVersionExpiration` rule that you choose to enable.
+- **True destruction** requires deleting each specific version id, either through an approved admin process or a lifecycle `NoncurrentVersionExpiration` rule that you choose to enable. Example (optional; **not applied**; weigh it against accidental-deletion recovery):
+
+```json
+{
+  "Rules": [{
+    "ID": "expire-old-versions-30d",
+    "Status": "Enabled",
+    "Filter": { "Prefix": "" },
+    "NoncurrentVersionExpiration": { "NoncurrentDays": 30 },
+    "AbortIncompleteMultipartUpload": { "DaysAfterInitiation": 7 }
+  }]
+}
+```
 - **Backup:** keep a second copy of irreplaceable media, e.g. S3 Replication to a bucket in another region or account (paid; needs approval), or periodic offline export.
 
 ## 7. Phase 2: deploy Cognito + DynamoDB (manual; you run this)

@@ -1,11 +1,12 @@
 import { Cloud } from 'lucide-react'
+import { Link } from 'react-router'
 import { Progress } from '@/components/ui/progress'
 import { Skeleton } from '@/components/ui/skeleton'
 import { useStorageUsage } from '@/hooks/useStorageUsage'
 import { formatBytes } from '@/utils/formatBytes'
 import { usagePercent } from '@/utils/usage'
 
-export function StorageWidget() {
+export function StorageWidget({ onNavigate }: { onNavigate?: () => void }) {
   const { data, isPending, isError } = useStorageUsage()
 
   return (
@@ -38,6 +39,13 @@ export function StorageWidget() {
           </p>
         </>
       )}
+      <Link
+        to="/storage"
+        onClick={onNavigate}
+        className="inline-block rounded text-xs font-medium text-primary underline-offset-2 outline-none hover:underline focus-visible:ring-3 focus-visible:ring-ring/50"
+      >
+        Storage details
+      </Link>
     </section>
   )
 }

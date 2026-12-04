@@ -27,15 +27,14 @@ const sections: HomeSection[] = [
     wide: true,
     content: (
       <FileBrowser
-        sort="date"
-        order="desc"
+        source="recent"
         limit={8}
         paginate={false}
         compact
         viewMode="grid"
         emptyIcon={Clock}
         emptyTitle="No recent files"
-        emptyDescription="Files you upload will appear here."
+        emptyDescription="Files you upload or change will appear here."
       />
     ),
   },

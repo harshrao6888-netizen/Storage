@@ -20,6 +20,14 @@ const PROTECTED_ROUTES: [method: 'get' | 'post' | 'patch' | 'delete', path: stri
   ['get', '/api/v1/folders'],
   ['get', '/api/v1/trash'],
   ['get', '/api/v1/search'],
+  ['get', '/api/v1/recent'],
+  ['get', '/api/v1/starred'],
+  ['post', '/api/v1/folders'],
+  ['get', '/api/v1/folders/ROOT/contents'],
+  ['patch', '/api/v1/folders/8f3c1b2a-1111-4c2d-9e3f-0123456789ab'],
+  ['delete', '/api/v1/folders/8f3c1b2a-1111-4c2d-9e3f-0123456789ab'],
+  ['post', '/api/v1/trash/8f3c1b2a-1111-4c2d-9e3f-0123456789ab/restore'],
+  ['delete', '/api/v1/trash/8f3c1b2a-1111-4c2d-9e3f-0123456789ab/permanent'],
 ];
 
 describe('authentication enforcement', () => {

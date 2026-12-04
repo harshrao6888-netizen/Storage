@@ -62,6 +62,8 @@ export class FileService {
       query.category ?? '',
       query.folderId,
       query.limit,
+      query.from ?? '',
+      query.to ?? '',
     ]);
     const startKey = decodeCursor(this.d.cursorKey, userId, shape, cursor);
     const page = await this.d.metadata.listFiles(userId, query, startKey);

@@ -43,7 +43,17 @@
 
 **Pending (you):** apply `infrastructure/s3-cors.json` (AWS_SETUP.md §3), then upload a few test photos in the browser.
 
-## Phase 4: Drive functionality ⏳
+## Phase 4: Drive functionality ✅ code complete (2026-12-03; awaiting your browser test)
+
+- [x] Folders: create, nested browse with breadcrumbs, rename, move (no cycles, ≤ 50 levels)
+- [x] Files: rename (keeps extension), move, star/unstar
+- [x] Trash: soft delete with folder cascade, restore (to My Drive if the parent is gone), permanent delete with confirmation and honest versioning report
+- [x] Search (substring, files + folders, category filter), recent, starred, upload-date filter
+- [x] Storage dashboard with photo/video/document/other/trash breakdown
+- [x] Frontend: folder navigation, context menus, keyboard shortcuts, multi-select + bulk actions, move dialog, trash page, search page, storage page
+- [x] Tests: backend 309 + 23 DynamoDB Local; frontend 157
+
+**Not changed:** no AWS resources or permissions; the CloudFormation stack needs no update.
 
 ## Phase 5: Advanced media, PWA ⏳
 

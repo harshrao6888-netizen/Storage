@@ -4,6 +4,7 @@ import type { Logger } from 'pino';
 import type { AuthConfig } from '../config/auth.ts';
 import type { AppConfig } from '../config/env.ts';
 import { DynamoUploadStore } from '../repositories/uploadRepository.ts';
+import { DriveService } from './driveService.ts';
 import { FileService } from './fileService.ts';
 import { S3ObjectStorage } from './objectStorage.ts';
 import { UploadService } from './uploadService.ts';
@@ -24,6 +25,7 @@ export interface AppServices {
   metadata: MetadataStore;
   uploadService: UploadService;
   fileService: FileService;
+  driveService: DriveService;
 }
 
 export function createServices(
@@ -38,6 +40,12 @@ export function createServices(
   const audit = new DynamoAuditLog(db, table);
   const metadata = new DynamoMetadataStore(db, table);
   const storage = new S3ObjectStorage(s3, config.s3.bucketName);
+  const fileService = new FileService({
+    config,
+    metadata,
+    storage,
+    cursorKey: authConfig.cursorKey,
+  });
   return {
     authConfig,
     authService: new AuthService(authConfig, createCognitoIdTokenVerifier(authConfig)),
@@ -55,6 +63,15 @@ export function createServices(
       defaultLimitBytes: authConfig.defaultStorageLimitBytes,
       log: (event, fields) => logger.warn({ event, ...fields }, event),
     }),
-    fileService: new FileService({ config, metadata, storage, cursorKey: authConfig.cursorKey }),
+    fileService,
+    driveService: new DriveService({
+      config,
+      metadata,
+      storage,
+      audit,
+      files: fileService,
+      cursorKey: authConfig.cursorKey,
+      log: (event, fields) => logger.warn({ event, ...fields }, event),
+    }),
   };
 }

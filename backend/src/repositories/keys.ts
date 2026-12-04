@@ -72,6 +72,20 @@ export function padSize(bytes: number): string {
 }
 
 /**
+ * Trash index (GSI8). Top-level trash entries share `USER#u#TRASH` (the Trash view). Items
+ * trashed together with a folder are grouped under `USER#u#TRASHROOT#{folderId}` so restore /
+ * permanent delete can find them without scanning, and they never clutter the Trash view.
+ */
+function trashIndex(u: string, id: string, deletedAt: string, trashRootId?: string) {
+  const root = trashRootId ?? id;
+  if (root !== id) assertUuid(root, 'trashRootId');
+  return {
+    GSI8PK: root === id ? `${u}#TRASH` : `${u}#TRASHROOT#${root}`,
+    GSI8SK: `${deletedAt}#${id}`,
+  };
+}
+
+/**
  * Sparse GSI attributes for a file. Only AVAILABLE files are browsable; trashed files appear
  * only in the trash index; PENDING / QUARANTINED / FAILED / DELETING files appear nowhere.
  */
@@ -82,9 +96,7 @@ export function fileIndexAttributes(f: FileRecord): Record<string, string> {
   if (f.uploadStatus !== 'AVAILABLE') return {};
 
   const u = `USER#${f.userId}`;
-  if (f.deletedAt) {
-    return { GSI8PK: `${u}#TRASH`, GSI8SK: `${f.deletedAt}#${f.fileId}` };
-  }
+  if (f.deletedAt) return trashIndex(u, f.fileId, f.deletedAt, f.trashRootId);
   const parent = `${u}#PARENT#${f.folderId}`;
   const attrs: Record<string, string> = {
     GSI1PK: parent,
@@ -114,9 +126,7 @@ export function folderIndexAttributes(f: FolderRecord): Record<string, string> {
   assertFolderRef(f.parentFolderId);
 
   const u = `USER#${f.userId}`;
-  if (f.deletedAt) {
-    return { GSI8PK: `${u}#TRASH`, GSI8SK: `${f.deletedAt}#${f.folderId}` };
-  }
+  if (f.deletedAt) return trashIndex(u, f.folderId, f.deletedAt, f.trashRootId);
   const parent = `${u}#PARENT#${f.parentFolderId}`;
   return {
     GSI1PK: parent,

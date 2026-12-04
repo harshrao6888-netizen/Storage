@@ -41,7 +41,7 @@ All GSIs are **sparse**: an item appears in an index only while it has that inde
 | `GSI5` allByDate | `GSI5PK = USER#{u}#ALL` | `GSI5SK = {updatedAt}#{id}` | Recent files; date filter across the drive |
 | `GSI6` byName | `GSI6PK = USER#{u}#NAME` | `GSI6SK = {nameLower}#{id}` | Search: `begins_with` prefix search across the drive |
 | `GSI7` starred | `GSI7PK = USER#{u}#STARRED` | `GSI7SK = {updatedAt}#{id}` | Starred view |
-| `GSI8` trash | `GSI8PK = USER#{u}#TRASH` | `GSI8SK = {deletedAt}#{id}` | Trash view |
+| `GSI8` trash | `GSI8PK = USER#{u}#TRASH` (top-level entries) **or** `USER#{u}#TRASHROOT#{folderId}` (items trashed together with that folder) | `GSI8SK = {deletedAt}#{id}` | Trash view; find everything to restore/permanently delete with a folder, without scanning |
 
 Only **AVAILABLE**, non-deleted items have GSI1–7 attributes. PENDING and QUARANTINED files never show up when browsing.
 
@@ -87,6 +87,13 @@ On a repeated `complete` the condition fails. The API then reads the file and, i
 | S3 verify OK, DB transaction fails | Object in S3, file PENDING | `complete` is retryable and idempotent |
 | Permanent delete: S3 delete OK, DB delete fails | Metadata without object | File marked `DELETING` before the S3 call; retries finish the DB delete; the reconciliation job lists the user's DELETING items |
 | Permanent delete: DB OK, S3 fails | Orphan object | Prevented by ordering: S3 first, then DB |
+
+### Trash cascade (Phase 4)
+
+- **Trash folder X:** mark X (`deletedAt`, `trashRootId = X`) first, then breadth-first over its children via GSI1, marking each `trashRootId = X`. Each file update is a transaction with its counter change (category → trash). Marked items leave the browse indexes, so re-querying from the start always finds the remaining work, and repeating the request resumes an interrupted cascade.
+- **Restore X:** restore every item in `TRASHROOT#X` first (trash → category), and X itself **last**. An interrupted restore therefore leaves X in the Trash view, where repeating the action finishes it. X returns to its original parent, or to ROOT if that parent is gone.
+- **Permanent delete:** S3 objects first (own keys re-checked), then the metadata item and counters (used and trash decrease) in one transaction. An interrupted delete leaves a retryable trash entry, never an orphaned object.
+- Items trashed individually *before* their folder keep their own trash entry and are unaffected by the folder's restore or delete.
 
 A reconciliation script (Phase 6) compares each user's DynamoDB records with `ListObjectsV2` under `users/{userId}/` for the app's own key prefix only. It reports differences and never auto-deletes without confirmation.
 

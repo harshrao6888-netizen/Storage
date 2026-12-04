@@ -24,6 +24,17 @@ export const initiateUploadSchema = z.strictObject({
     .default(ROOT_FOLDER_ID),
 });
 
+/** Calendar day, YYYY-MM-DD (validated as a real date). */
+const DAY = z
+  .string()
+  .regex(/^\d{4}-\d{2}-\d{2}$/)
+  .refine(
+    (d) =>
+      !Number.isNaN(Date.parse(`${d}T00:00:00Z`)) &&
+      new Date(`${d}T00:00:00Z`).toISOString().startsWith(d),
+    'Invalid date',
+  );
+
 export const emptyBodySchema = z.strictObject({});
 
 export const listFilesQuerySchema = z
@@ -37,8 +48,18 @@ export const listFilesQuerySchema = z
       .default(ROOT_FOLDER_ID),
     limit: z.coerce.number().int().min(1).max(100).default(50),
     cursor: z.string().min(1).max(2048).optional(),
+    from: DAY.optional(),
+    to: DAY.optional(),
   })
   .refine((q) => !q.category || q.sort === 'date', {
     message: 'Category listings are ordered by date',
     path: ['sort'],
+  })
+  .refine((q) => (q.from === undefined) === (q.to === undefined), {
+    message: 'Provide both from and to',
+    path: ['from'],
+  })
+  .refine((q) => !q.from || (q.sort === 'date' && q.from <= q.to!), {
+    message: 'Date filters need sort=date and from <= to',
+    path: ['from'],
   });

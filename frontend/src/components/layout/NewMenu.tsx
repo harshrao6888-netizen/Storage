@@ -9,20 +9,22 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu'
+import { useItemActions } from '@/features/drive/item-actions-context'
+import { useCurrentFolderId } from '@/features/drive/useCurrentFolderId'
 import { useUploadPolicy } from '@/features/uploads/hooks'
 import { buildAcceptAttribute } from '@/features/uploads/policy'
 import { uploadManager } from '@/features/uploads/upload-manager'
-
-const LATER = 'Available in a later phase'
 
 export function NewMenu() {
   const inputRef = useRef<HTMLInputElement>(null)
   const { data: policy } = useUploadPolicy()
   const accept = buildAcceptAttribute(policy)
+  const folderId = useCurrentFolderId()
+  const actions = useItemActions()
 
   const onFilesChosen = (event: ChangeEvent<HTMLInputElement>) => {
     const { files } = event.target
-    if (files && files.length > 0) uploadManager.addFiles(Array.from(files))
+    if (files && files.length > 0) uploadManager.addFiles(Array.from(files), folderId)
     // Allow choosing the same file again later.
     event.target.value = ''
   }
@@ -54,12 +56,9 @@ export function NewMenu() {
             <Upload aria-hidden="true" />
             Upload files
           </DropdownMenuItem>
-          <DropdownMenuItem disabled aria-description={LATER}>
+          <DropdownMenuItem onSelect={() => actions.createFolder(folderId)}>
             <FolderPlus aria-hidden="true" />
-            <span className="flex flex-col">
-              <span>New folder</span>
-              <span className="text-xs text-muted-foreground">{LATER}</span>
-            </span>
+            New folder
           </DropdownMenuItem>
         </DropdownMenuContent>
       </DropdownMenu>
