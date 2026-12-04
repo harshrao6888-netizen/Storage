@@ -17,7 +17,7 @@ function NavItemLink({ item, onNavigate }: { item: NavItem; onNavigate?: () => v
         onClick={onNavigate}
         className={({ isActive }) =>
           cn(
-            'flex h-9 items-center gap-3 rounded-lg px-3 text-sm font-medium text-sidebar-foreground/80 transition-colors outline-none',
+            'flex h-9 items-center gap-3 rounded-lg px-3 text-sm pointer-coarse:h-10 font-medium text-sidebar-foreground/80 transition-colors outline-none',
             'hover:bg-sidebar-accent hover:text-sidebar-accent-foreground',
             'focus-visible:ring-3 focus-visible:ring-sidebar-ring/50',
             isActive &&

@@ -144,3 +144,21 @@
     scroll-behavior: auto !important;
   }
 }
+
+/* Touch devices and phone-width screens: every button and menu item gets at least a 40×40px target. */
+@media (pointer: coarse), (max-width: 767px) {
+  /* Button sets both attributes; Radix triggers (asChild) replace data-slot but keep them. */
+  [data-slot='button'],
+  [data-variant][data-size] {
+    min-width: 2.5rem;
+    min-height: 2.5rem;
+  }
+  [data-slot='dropdown-menu-item'],
+  [data-slot='context-menu-item'] {
+    min-height: 2.5rem;
+  }
+  input[type='checkbox'] {
+    width: 1.25rem;
+    height: 1.25rem;
+  }
+}

@@ -3,7 +3,7 @@ import type { FileListQuery, MetadataStore } from '../repositories/metadataRepos
 import type { FileCategory, FileRecord } from '../types/models.ts';
 import { decodeCursor, encodeCursor } from '../utils/cursor.ts';
 import { AppError } from '../utils/errors.ts';
-import { isOwnedKey } from '../utils/s3Keys.ts';
+import { isOwnedKey, thumbnailObjectKey } from '../utils/s3Keys.ts';
 import { contentDisposition, extensionOf, ruleForExtension } from '../validators/fileTypes.ts';
 import type { ObjectStorage } from './objectStorage.ts';
 
@@ -19,6 +19,27 @@ export interface FileDto {
   isStarred: boolean;
   folderId: string;
   previewable: boolean;
+  hasThumbnail: boolean;
+  width?: number;
+  height?: number;
+  durationSec?: number;
+}
+
+/** Thumbnails are small WebP images generated in the browser (EXIF stripped by re-encoding). */
+export const MAX_THUMBNAIL_BYTES = 512 * 1024;
+const THUMBNAIL_UPLOAD_TTL_SECONDS = 300;
+
+const isWebp = (head: Buffer) =>
+  head.length >= 12 &&
+  head.subarray(0, 4).toString('latin1') === 'RIFF' &&
+  head.subarray(8, 12).toString('latin1') === 'WEBP';
+
+export interface ThumbnailInput {
+  sizeBytes: number;
+  checksumSha256: string;
+  width?: number;
+  height?: number;
+  durationSec?: number;
 }
 
 function isPreviewable(f: FileRecord): boolean {
@@ -38,6 +59,10 @@ export function toFileDto(f: FileRecord): FileDto {
     isStarred: f.isStarred,
     folderId: f.folderId,
     previewable: isPreviewable(f),
+    hasThumbnail: Boolean(f.thumbnailKey),
+    ...(f.width ? { width: f.width } : {}),
+    ...(f.height ? { height: f.height } : {}),
+    ...(f.durationSec !== undefined ? { durationSec: f.durationSec } : {}),
   };
 }
 
@@ -121,6 +146,108 @@ export class FileService {
       key: file.s3Key,
       contentType: file.mimeType,
       contentDisposition: contentDisposition('attachment', file.displayName),
+      expiresInSeconds: this.d.config.downloads.urlTtlSeconds,
+    });
+  }
+
+  // ------------------------------------------------------------------ thumbnails
+
+  /**
+   * Authorises one thumbnail upload for a photo/video: a presigned POST pinned to the file's
+   * fixed thumbnail key, image/webp, exact size (≤ 512 KB), SHA-256 and SSE-S3. Optional media
+   * metadata (dimensions, duration) measured by the browser is stored with it.
+   */
+  async initiateThumbnail(userId: string, fileId: string, input: ThumbnailInput) {
+    const file = await this.getAvailable(userId, fileId);
+    if (file.category !== 'photo' && file.category !== 'video') {
+      throw new AppError(
+        415,
+        'PREVIEW_UNSUPPORTED',
+        'Thumbnails are only kept for photos and videos.',
+      );
+    }
+    const key = thumbnailObjectKey(this.d.config.s3.keyPrefix, userId, fileId);
+    const now = Date.now();
+    const next: FileRecord = {
+      ...file,
+      thumbnailPending: {
+        checksumSha256: input.checksumSha256,
+        sizeBytes: input.sizeBytes,
+        expiresAt: new Date(now + THUMBNAIL_UPLOAD_TTL_SECONDS * 1000).toISOString(),
+      },
+      ...(input.width ? { width: input.width } : {}),
+      ...(input.height ? { height: input.height } : {}),
+      ...(input.durationSec !== undefined ? { durationSec: input.durationSec } : {}),
+      version: file.version + 1,
+    };
+    if ((await this.d.metadata.saveFile(next, file.version)) === 'CONFLICT') {
+      throw new AppError(
+        409,
+        'CONFLICT',
+        'This item was changed elsewhere. Refresh and try again.',
+      );
+    }
+    return this.d.storage.presignPost({
+      key,
+      contentType: 'image/webp',
+      sizeBytes: input.sizeBytes,
+      checksumSha256: input.checksumSha256,
+      expiresInSeconds: THUMBNAIL_UPLOAD_TTL_SECONDS,
+    });
+  }
+
+  /** Verifies the uploaded thumbnail (size, SHA-256, SSE-S3, WebP signature) before using it. */
+  async completeThumbnail(userId: string, fileId: string): Promise<FileDto> {
+    const file = await this.getAvailable(userId, fileId);
+    const pending = file.thumbnailPending;
+    if (!pending) throw new AppError(409, 'UPLOAD_NOT_ACTIVE', 'No thumbnail upload is pending.');
+    const key = thumbnailObjectKey(this.d.config.s3.keyPrefix, userId, fileId);
+    const info = await this.d.storage.head(key);
+    if (!info) {
+      if (Date.now() <= Date.parse(pending.expiresAt)) {
+        throw new AppError(409, 'UPLOAD_NOT_RECEIVED', 'The thumbnail has not been received yet.');
+      }
+    }
+    const valid =
+      info !== null &&
+      info.sizeBytes === pending.sizeBytes &&
+      info.sizeBytes <= MAX_THUMBNAIL_BYTES &&
+      info.checksumSha256 === pending.checksumSha256 &&
+      info.serverSideEncryption === 'AES256' &&
+      isWebp(await this.d.storage.readHead(key, 16));
+
+    const { thumbnailPending: _p, ...rest } = file;
+    const next: FileRecord = {
+      ...rest,
+      ...(valid ? { thumbnailKey: key } : {}),
+      version: file.version + 1,
+    };
+    if (!valid && info) await this.d.storage.delete(key).catch(() => undefined);
+    if ((await this.d.metadata.saveFile(next, file.version)) === 'CONFLICT') {
+      throw new AppError(
+        409,
+        'CONFLICT',
+        'This item was changed elsewhere. Refresh and try again.',
+      );
+    }
+    if (!valid) {
+      throw new AppError(422, 'UPLOAD_VERIFICATION_FAILED', 'The thumbnail could not be verified.');
+    }
+    return toFileDto(next);
+  }
+
+  async thumbnailUrl(userId: string, fileId: string): Promise<string> {
+    const file = await this.getAvailable(userId, fileId);
+    if (
+      !file.thumbnailKey ||
+      !isOwnedKey(this.d.config.s3.keyPrefix, userId, fileId, file.thumbnailKey)
+    ) {
+      throw AppError.notFound('No thumbnail.');
+    }
+    return this.d.storage.presignGet({
+      key: file.thumbnailKey,
+      contentType: 'image/webp',
+      contentDisposition: contentDisposition('inline'),
       expiresInSeconds: this.d.config.downloads.urlTtlSeconds,
     });
   }

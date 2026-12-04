@@ -37,6 +37,7 @@ const fileDto = {
   isStarred: false,
   folderId: 'ROOT',
   previewable: true,
+  hasThumbnail: false,
 }
 
 function helloFile(name = 'a.jpg', type = 'image/jpeg') {
@@ -55,6 +56,7 @@ function handlers(overrides: ApiHandlers = {}): ApiHandlers {
           data: {
             uploadId: `up-${initiateCount}`,
             fileId: 'f-1',
+            method: 'POST',
             url: S3_URL,
             fields: S3_FIELDS,
             expiresAt: new Date(Date.now() + 60_000).toISOString(),
@@ -79,7 +81,10 @@ function calls(fetchMock: ReturnType<typeof mockApi>, method: string, path: stri
 
 function setup(overrides: ApiHandlers = {}) {
   const fetchMock = mockApi(handlers(overrides))
-  const manager = new UploadManager({ retryDelaysMs: [0, 0, 0] })
+  const manager = new UploadManager({
+    retryDelaysMs: [0, 0, 0],
+    makeThumbnail: vi.fn(async () => null),
+  })
   const events: UploadEvent[] = []
   manager.onEvent((event) => events.push(event))
   const item = (i = 0) => manager.getSnapshot().items[i]
@@ -138,10 +143,11 @@ describe('upload pipeline', () => {
     expect(xhr.headers).toEqual({})
     const keys = [...(xhr.body as FormData).keys()]
     expect(keys).toEqual([...Object.keys(S3_FIELDS), 'file'])
+    const form = xhr.body as FormData
     for (const [key, value] of Object.entries(S3_FIELDS)) {
-      expect(xhr.body?.get(key)).toBe(value)
+      expect(form.get(key)).toBe(value)
     }
-    expect((xhr.body?.get('file') as File).name).toBe('a.jpg')
+    expect((form.get('file') as File).name).toBe('a.jpg')
 
     expect(item().status).toBe('uploading')
     xhr.progress(2, 5)

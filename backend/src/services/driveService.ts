@@ -11,7 +11,7 @@ import type { AuditAction, FileCategory, FileRecord, FolderRecord } from '../typ
 import { ROOT_FOLDER_ID } from '../types/models.ts';
 import { decodeCursor, encodeCursor } from '../utils/cursor.ts';
 import { AppError } from '../utils/errors.ts';
-import { isOwnedKey } from '../utils/s3Keys.ts';
+import { isOwnedKey, thumbnailObjectKey } from '../utils/s3Keys.ts';
 import { extensionOf, sanitizeFileName } from '../validators/fileTypes.ts';
 import { toFileDto, type FileDto, type FileService } from './fileService.ts';
 import type { ObjectStorage } from './objectStorage.ts';
@@ -555,7 +555,8 @@ export class DriveService {
     let versionsRetained = false;
 
     const deleteFileRecord = async (file: FileRecord) => {
-      for (const key of [file.s3Key, file.thumbnailKey].filter((k): k is string => Boolean(k))) {
+      const thumbKey = thumbnailObjectKey(this.d.config.s3.keyPrefix, userId, file.fileId);
+      for (const key of [file.s3Key, thumbKey]) {
         if (!isOwnedKey(this.d.config.s3.keyPrefix, userId, file.fileId, key)) {
           this.d.log?.('permanent_delete_key_mismatch', { fileId: file.fileId });
           throw new AppError(500, 'INTERNAL_ERROR', 'An unexpected error occurred.');

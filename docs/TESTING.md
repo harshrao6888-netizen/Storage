@@ -79,6 +79,20 @@ cd frontend && npm run build && grep -rE "AKIA|AWS_SECRET|S3_BUCKET|VITE_AWS" di
 
 **Phase 4 frontend test areas.** Folder navigation and breadcrumbs. Create, rename, move (cannot pick itself) and star calls with cache invalidation. Friendly 409 messages. Bulk operations with partial failure. Trash restore and permanent delete (confirm body, honest versioning message). Search results and pagination. Storage dashboard text. Uploads into the current folder. Malicious names rendered as text.
 
+## Phase 5 results (2026-12-03)
+
+| Suite | Result |
+|---|---|
+| backend `npm test` | **16 files, 318 tests passed** (new: multipart planning/flow/validation/tamper/abort/quota, thumbnails) |
+| backend `npm run test:dynamo` | **23 tests passed** (permanent delete also removes thumbnails) |
+| backend `npm run check:multipart` (real bucket, synthetic ~5 MB, deleted afterwards) | **18/18 passed**: part URLs sign checksum + content-length; S3 rejects missing checksum (SignatureDoesNotMatch) and altered bytes (BadDigest); composite checksum, SSE-S3; abort permitted (no IAM change needed) |
+| frontend `npm test` | **21 files, 214 tests passed**, 5 consecutive runs under heavy CPU load |
+| frontend lint / typecheck / build / audit / bundle scan | clean; 0 vulnerabilities |
+| headless Chrome (built app, mocked API, synthetic data) | no horizontal overflow at 360px on all pages, viewer and player; touch targets ≥ 40px; service worker caches only shell + `/assets/*` (no `/api` entries) |
+| **not yet tested** | real browser multipart and thumbnail uploads to S3 (needs the updated CORS rule and your sign-in); real WebP encoding and video frame capture across browsers; iOS/Android fullscreen and install prompts; multi-GB memory behaviour |
+
+**Flaky test fixed:** `RequireAuth.test.tsx` "re-checks the session when the absolute expiry passes" asserted a transient state (the shell) for a session that was already expired, so under CPU load the correct immediate redirect could win the race. It now asserts only the outcome.
+
 ## Coverage by area
 
 **Backend unit:** env validation (defaults, required vars, no secret values in config or error messages, wildcard and non-https CORS rejected, key-prefix validation); S3 key generation (UUID uniqueness, traversal and arbitrary-key rejection, ownership re-check); logger redaction (credentials, tokens, presigned URLs, file names); S3 posture check (hardened vs insecure buckets, ARN not leaked, only bucket-level read commands issued).

@@ -14,6 +14,7 @@ export function makeFile(id: string, overrides: Partial<FileDto> = {}): FileDto 
     isStarred: false,
     folderId: 'ROOT',
     previewable: true,
+    hasThumbnail: false,
     ...overrides,
   }
 }

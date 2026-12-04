@@ -17,7 +17,8 @@ export const initiateUploadSchema = z.strictObject({
     .string()
     .max(255)
     .refine((v) => v === '' || MIME.test(v.toLowerCase()), 'Invalid MIME type'),
-  checksumSha256: z.string().regex(SHA256_B64, 'Must be the base64 SHA-256 of the file'),
+  // Required for single-request uploads (enforced by the service); omitted for multipart.
+  checksumSha256: z.string().regex(SHA256_B64, 'Must be the base64 SHA-256 of the file').optional(),
   folderId: z
     .string()
     .refine((v) => v === ROOT_FOLDER_ID || UUID.test(v), 'Invalid folder id')
@@ -34,6 +35,34 @@ const DAY = z
       new Date(`${d}T00:00:00Z`).toISOString().startsWith(d),
     'Invalid date',
   );
+
+export const presignPartsSchema = z.strictObject({
+  parts: z
+    .array(
+      z.strictObject({
+        partNumber: z.number().int().min(1).max(10_000),
+        checksumSha256: z.string().regex(SHA256_B64, 'Must be the base64 SHA-256 of the part'),
+      }),
+    )
+    .min(1)
+    .max(20),
+});
+
+export const thumbnailSchema = z.strictObject({
+  sizeBytes: z
+    .number()
+    .int()
+    .min(16)
+    .max(512 * 1024),
+  checksumSha256: z.string().regex(SHA256_B64, 'Must be the base64 SHA-256 of the thumbnail'),
+  width: z.number().int().min(1).max(100_000).optional(),
+  height: z.number().int().min(1).max(100_000).optional(),
+  durationSec: z
+    .number()
+    .min(0)
+    .max(7 * 24 * 3600)
+    .optional(),
+});
 
 export const emptyBodySchema = z.strictObject({});
 

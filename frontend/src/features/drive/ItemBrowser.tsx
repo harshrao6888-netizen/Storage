@@ -20,6 +20,7 @@ import { useSelection, type Selection } from '@/features/drive/useSelection'
 import { fileTypeLabel, formatDate } from '@/features/files/file-display'
 import { FilePreviewDialog } from '@/features/files/FilePreviewDialog'
 import { FileTypeIcon } from '@/features/files/FileTypeIcon'
+import { FileThumbnail } from '@/features/media/FileThumbnail'
 import { useViewMode } from '@/hooks/useViewMode'
 import { cn } from '@/lib/utils'
 import type { FileDto, FolderDto } from '@/types/api'
@@ -158,15 +159,23 @@ function GridCard({ row, selection, selectionActive, onOpen }: RowProps) {
             aria-keyshortcuts="Delete F2"
             className="flex w-full flex-col overflow-hidden rounded-xl text-left outline-none focus-visible:ring-3 focus-visible:ring-ring/50"
           >
-            <span
-              aria-hidden="true"
-              className={cn(
-                'flex items-center justify-center bg-muted/60 text-muted-foreground',
-                item.kind === 'file' ? 'aspect-[4/3]' : 'h-20',
-              )}
-            >
-              <ItemIcon item={item} className="size-10" />
-            </span>
+            {item.kind === 'file' && item.file.hasThumbnail ? (
+              <FileThumbnail
+                file={item.file}
+                className="aspect-[4/3] w-full bg-muted/60"
+                iconClassName="size-10"
+              />
+            ) : (
+              <span
+                aria-hidden="true"
+                className={cn(
+                  'flex items-center justify-center bg-muted/60 text-muted-foreground',
+                  item.kind === 'file' ? 'aspect-[4/3]' : 'h-20',
+                )}
+              >
+                <ItemIcon item={item} className="size-10" />
+              </span>
+            )}
             <span className="flex min-w-0 flex-col gap-0.5 p-3 pr-9">
               <span className="flex min-w-0 items-center gap-1">
                 <span className="truncate text-sm font-medium" title={row.name}>
@@ -217,7 +226,15 @@ function TableRow({ row, selection, selectionActive, onOpen }: RowProps) {
               aria-keyshortcuts="Delete F2"
               className="flex w-full min-w-0 items-center gap-2 rounded-md text-left outline-none focus-visible:ring-3 focus-visible:ring-ring/50"
             >
-              <ItemIcon item={item} className="size-4 shrink-0 text-muted-foreground" />
+              {item.kind === 'file' && item.file.hasThumbnail ? (
+                <FileThumbnail
+                  file={item.file}
+                  className="size-6 shrink-0 rounded"
+                  iconClassName="size-4"
+                />
+              ) : (
+                <ItemIcon item={item} className="size-4 shrink-0 text-muted-foreground" />
+              )}
               <span className="truncate" title={row.name}>
                 {row.name}
               </span>

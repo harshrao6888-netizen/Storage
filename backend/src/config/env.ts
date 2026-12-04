@@ -82,6 +82,20 @@ const envSchema = z
       .min(1024)
       .max(5 * 1024 ** 3)
       .default(100 * 1024 ** 2),
+    // Largest file accepted at all (multipart). S3's own limit is 5 TiB.
+    MAX_FILE_SIZE_BYTES: z.coerce
+      .number()
+      .int()
+      .min(1024)
+      .max(5 * 1024 ** 4)
+      .default(20 * 1024 ** 3),
+    MULTIPART_PART_SIZE_BYTES: z.coerce
+      .number()
+      .int()
+      .min(5 * 1024 ** 2)
+      .max(512 * 1024 ** 2)
+      .default(16 * 1024 ** 2),
+    MULTIPART_SESSION_TTL_HOURS: z.coerce.number().int().min(1).max(72).default(24),
     UPLOAD_URL_TTL_SECONDS: z.coerce.number().int().min(60).max(3600).default(900),
     DOWNLOAD_URL_TTL_SECONDS: z.coerce.number().int().min(30).max(900).default(300),
     MEDIA_URL_TTL_SECONDS: z.coerce.number().int().min(60).max(3600).default(1800),
@@ -120,7 +134,11 @@ export interface AppConfig {
   readonly rateLimit: { readonly windowMs: number; readonly max: number };
   readonly requestTimeoutMs: number;
   readonly uploads: {
+    /** Files smaller than this use one presigned POST; larger ones use multipart. */
     readonly maxSingleUploadBytes: number;
+    readonly maxFileSizeBytes: number;
+    readonly partSizeBytes: number;
+    readonly multipartSessionTtlMs: number;
     readonly uploadUrlTtlSeconds: number;
   };
   readonly downloads: {
@@ -166,6 +184,9 @@ export function loadConfig(source: NodeJS.ProcessEnv = process.env): AppConfig {
     requestTimeoutMs: env.REQUEST_TIMEOUT_MS,
     uploads: {
       maxSingleUploadBytes: env.MAX_SINGLE_UPLOAD_BYTES,
+      maxFileSizeBytes: Math.max(env.MAX_FILE_SIZE_BYTES, env.MAX_SINGLE_UPLOAD_BYTES),
+      partSizeBytes: env.MULTIPART_PART_SIZE_BYTES,
+      multipartSessionTtlMs: env.MULTIPART_SESSION_TTL_HOURS * 3_600_000,
       uploadUrlTtlSeconds: env.UPLOAD_URL_TTL_SECONDS,
     },
     downloads: {

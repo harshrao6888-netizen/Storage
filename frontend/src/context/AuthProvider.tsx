@@ -1,6 +1,7 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react'
 import { AuthContext, sessionQueryKey, type AuthStatus } from '@/context/auth-context'
+import { purgePrivateCacheEntries } from '@/features/pwa/caches'
 import { cancelAllUploads } from '@/features/uploads/upload-manager'
 import { ApiError, clearCsrfToken } from '@/services/api'
 import { buildLoginUrl, getSession, isSafeLogoutUrl, postLogout } from '@/services/auth'
@@ -32,6 +33,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     queryClient.clear()
     clearCsrfToken()
     revokeAllObjectUrls()
+    // The service worker only caches public static files; this is defence in depth.
+    void purgePrivateCacheEntries()
   }, [queryClient])
 
   const endSession = useCallback(() => {

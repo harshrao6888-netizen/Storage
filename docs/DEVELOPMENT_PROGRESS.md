@@ -55,6 +55,16 @@
 
 **Not changed:** no AWS resources or permissions; the CloudFormation stack needs no update.
 
-## Phase 5: Advanced media, PWA ⏳
+## Phase 5: Advanced media, PWA ✅ code complete (2026-12-03; awaiting your CORS update + browser test)
+
+- [x] Multipart uploads up to 20 GiB: 16 MiB parts, per-part SHA-256 + signed length (S3-enforced), 4 parts in parallel, per-part retry, cancel/abort, resume via status, missing-part recovery, verified completion
+- [x] Browser thumbnails (WebP, EXIF stripped), verified server-side, private, deleted with the file
+- [x] Photo gallery (upload-month groups, lazy thumbnails, full-screen viewer, prev/next/swipe, zoom/pan, star, download, details)
+- [x] Video page (thumbnail cards, duration, native player, fullscreen, codec message)
+- [x] Mobile: 360px layouts, 40px touch targets, safe areas
+- [x] Installable PWA: manifest + icons; service worker caches only static app files (never API, media or S3)
+- [x] Tests: backend 318 + 23 DynamoDB Local + 18 real-bucket multipart checks; frontend 214
+
+**Pending (you):** update S3 CORS (`infrastructure/s3-cors.json`, adds PUT + checksum header; **required for files ≥ 100 MB**); optionally add the 7-day abort-incomplete-multipart lifecycle rule (`infrastructure/s3-lifecycle.json`).
 
 ## Phase 6: Security review and production readiness ⏳

@@ -65,7 +65,8 @@ describe('GET /uploads/policy', () => {
   it('describes the allowlist and size limit', async () => {
     const { as, a } = await setup();
     const res = await as(a).get('/api/v1/uploads/policy');
-    expect(res.body.data.maxFileSizeBytes).toBe(100 * 1024 ** 2);
+    expect(res.body.data.maxFileSizeBytes).toBe(20 * 1024 ** 3);
+    expect(res.body.data.multipartThresholdBytes).toBe(100 * 1024 ** 2);
     const exts = res.body.data.allowed.map((r: { extension: string }) => r.extension);
     expect(exts).toContain('jpg');
     expect(exts).not.toContain('exe');
@@ -105,7 +106,8 @@ describe('POST /uploads/initiate', () => {
     [{ fileName: 'logo.svg', mimeType: 'image/svg+xml' }, 415, 'UNSUPPORTED_FILE_TYPE'],
     [{ fileName: 'photo.jpg', mimeType: 'text/html' }, 415, 'UNSUPPORTED_FILE_TYPE'],
     [{ fileName: '...' }, 400, 'VALIDATION_FAILED'],
-    [{ sizeBytes: 100 * 1024 ** 2 + 1 }, 413, 'FILE_TOO_LARGE'],
+    [{ sizeBytes: 20 * 1024 ** 3 + 1 }, 413, 'FILE_TOO_LARGE'],
+    [{ checksumSha256: undefined }, 400, 'VALIDATION_FAILED'],
     [{ sizeBytes: 0 }, 400, 'VALIDATION_FAILED'],
     [{ sizeBytes: -5 }, 400, 'VALIDATION_FAILED'],
     [{ sizeBytes: 1.5 }, 400, 'VALIDATION_FAILED'],
@@ -186,6 +188,7 @@ describe('POST /uploads/:id/complete (server-side verification)', () => {
       isStarred: false,
       folderId: 'ROOT',
       previewable: true,
+      hasThumbnail: false,
     });
     expect(JSON.stringify(res.body)).not.toMatch(/s3Key|users\/|checksum|v-synthetic/);
     expect(stores.users.profiles.get(USER_A)).toMatchObject({

@@ -2,16 +2,17 @@ import { vi } from 'vitest'
 
 type Handler = ((event: ProgressEvent) => void) | null
 
-/** Minimal XMLHttpRequest stand-in for presigned S3 POST uploads. */
+/** Minimal XMLHttpRequest stand-in for presigned S3 POST / multipart PUT uploads. */
 export class FakeXHR {
   static instances: FakeXHR[] = []
 
   method = ''
   url = ''
-  body: FormData | null = null
+  body: FormData | Blob | null = null
   withCredentials: boolean | undefined = undefined
   status = 0
   aborted = false
+  failed = false
   readonly headers: Record<string, string> = {}
   readonly upload: { onprogress: Handler } = { onprogress: null }
   onload: Handler = null
@@ -32,7 +33,7 @@ export class FakeXHR {
     this.headers[name] = value
   }
 
-  send(body: FormData) {
+  send(body: FormData | Blob) {
     this.body = body
   }
 
@@ -55,6 +56,7 @@ export class FakeXHR {
   }
 
   fail() {
+    this.failed = true
     this.onerror?.(new ProgressEvent('error'))
   }
 }

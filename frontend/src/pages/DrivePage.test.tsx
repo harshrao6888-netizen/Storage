@@ -131,7 +131,7 @@ describe('DrivePage listing', () => {
         },
       },
     })
-    await screen.findByText('beach.jpg')
+    await screen.findByRole('button', { name: /^beach\.jpg, uploaded/ })
     expect(seen[0].get('category')).toBe('photo')
     expect(seen[0].get('sort')).toBe('date')
     expect(seen[0].get('order')).toBe('desc')

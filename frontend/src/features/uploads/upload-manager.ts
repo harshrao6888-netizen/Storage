@@ -1,13 +1,43 @@
+import { createAndUploadThumbnail } from '@/features/media/thumbnails'
 import { toFriendlyError } from '@/features/uploads/errors'
 import { sha256Base64 } from '@/features/uploads/checksum'
+import {
+  PART_RETRY_DELAYS_MS,
+  PRESIGN_BATCH_WINDOW_MS,
+  partSize,
+  uploadParts,
+  type MultipartDeps,
+  type MultipartSession,
+} from '@/features/uploads/multipart'
 import { validateFile } from '@/features/uploads/policy'
-import { postToS3, UploadCanceledError, type S3Upload } from '@/features/uploads/s3-upload'
+import {
+  postToS3,
+  putPartToS3,
+  UploadCanceledError,
+  type S3Upload,
+} from '@/features/uploads/s3-upload'
 import { ApiError } from '@/services/api'
-import { abortUpload, completeUpload, getUploadPolicy, initiateUpload } from '@/services/uploads'
-import type { FileDto, UploadPolicy } from '@/types/api'
+import {
+  abortUpload,
+  completeUpload,
+  getUploadPolicy,
+  getUploadStatus,
+  initiateUpload,
+  presignParts,
+} from '@/services/uploads'
+import type { FileDto, UploadPolicy, UploadStatusResponse } from '@/types/api'
 
 /** Maximum number of files processed at the same time. */
 export const UPLOAD_CONCURRENCY = 3
+/**
+ * Maximum files processed at the same time while a large (multipart) file is
+ * active. Bounds memory to roughly 2 files × 4 parts × part size.
+ */
+export const LARGE_FILE_CONCURRENCY = 2
+/** Used for scheduling until the policy (and its real threshold) has loaded. */
+export const DEFAULT_MULTIPART_THRESHOLD_BYTES = 100 * 1024 * 1024
+/** Thumbnails generated at the same time (decoding is memory hungry). */
+export const THUMBNAIL_CONCURRENCY = 2
 
 /** Backoff before each retry of `complete` answering 409 UPLOAD_NOT_RECEIVED. */
 export const COMPLETE_RETRY_DELAYS_MS = [500, 1000, 2000]
@@ -40,6 +70,8 @@ export type UploadEvent =
   | { type: 'file-failed'; item: UploadItem }
   /** Server-side state may have changed (reservation released). */
   | { type: 'upload-released' }
+  /** A thumbnail was generated and stored for an uploaded file (best effort). */
+  | { type: 'thumbnail-ready'; file: FileDto }
   | { type: 'batch-finished'; completed: number; failed: number; canceled: number }
 
 export const ACTIVE_STATUSES: ReadonlySet<UploadStatus> = new Set([
@@ -62,15 +94,18 @@ export function isCancelable(item: UploadItem): boolean {
   return item.status === 'queued' || item.status === 'hashing' || item.status === 'uploading'
 }
 
-export interface UploadManagerDeps {
+export interface UploadManagerDeps extends MultipartDeps {
   getPolicy: (signal?: AbortSignal) => Promise<UploadPolicy>
   hash: (file: File) => Promise<string>
   initiate: typeof initiateUpload
   complete: typeof completeUpload
   abort: typeof abortUpload
+  status: typeof getUploadStatus
   sendToS3: typeof postToS3
   sleep: (ms: number, signal: AbortSignal) => Promise<void>
   retryDelaysMs: readonly number[]
+  /** Best-effort thumbnail for a completed upload; resolves the updated file or null. */
+  makeThumbnail: (file: File, dto: FileDto, signal: AbortSignal) => Promise<FileDto | null>
 }
 
 function abortableSleep(ms: number, signal: AbortSignal): Promise<void> {
@@ -97,9 +132,16 @@ const defaultDeps: UploadManagerDeps = {
   initiate: initiateUpload,
   complete: completeUpload,
   abort: abortUpload,
+  status: getUploadStatus,
   sendToS3: postToS3,
   sleep: abortableSleep,
   retryDelaysMs: COMPLETE_RETRY_DELAYS_MS,
+  hashPart: sha256Base64,
+  presign: presignParts,
+  putPart: putPartToS3,
+  partRetryDelaysMs: PART_RETRY_DELAYS_MS,
+  presignWindowMs: PRESIGN_BATCH_WINDOW_MS,
+  makeThumbnail: createAndUploadThumbnail,
 }
 
 /** Per-attempt bookkeeping, kept out of the public snapshot. */
@@ -110,7 +152,18 @@ interface Run {
   s3?: S3Upload
 }
 
+interface ThumbnailJob {
+  file: File
+  dto: FileDto
+}
+
+/** Server status of a multipart upload that can still receive parts. */
+const RESUMABLE_STATUS = 'INITIATED'
+
 class PreValidationError extends Error {}
+
+/** The server answered with an upload method this client didn't ask for. */
+class UnexpectedResponseError extends Error {}
 
 let idCounter = 0
 function nextId(): string {
@@ -129,7 +182,16 @@ export class UploadManager {
   private readonly runs = new Map<string, Run>()
   private readonly deps: UploadManagerDeps
   private policyPromise: Promise<UploadPolicy> | null = null
+  private policy: UploadPolicy | null = null
   private batch = { completed: 0, failed: 0, canceled: 0 }
+  /**
+   * Multipart sessions of failed items, kept in memory only so Retry can
+   * resume within this page session. Never persisted.
+   */
+  private readonly sessions = new Map<string, MultipartSession>()
+  private thumbnailQueue: ThumbnailJob[] = []
+  private thumbnailsActive = 0
+  private thumbnailController = new AbortController()
 
   constructor(deps: Partial<UploadManagerDeps> = {}) {
     this.deps = { ...defaultDeps, ...deps }
@@ -183,12 +245,17 @@ export class UploadManager {
     const item = this.find(id)
     if (!item || !isCancelable(item)) return
     const run = this.runs.get(id)
+    const toRelease = new Set<string>()
     if (run) {
       run.canceled = true
       run.s3?.abort()
       run.controller.abort()
-      if (run.uploadId) this.releaseServerUpload(run.uploadId)
+      if (run.uploadId) toRelease.add(run.uploadId)
     }
+    const session = this.sessions.get(id)
+    if (session) toRelease.add(session.uploadId)
+    this.sessions.delete(id)
+    for (const uploadId of toRelease) this.releaseServerUpload(uploadId)
     this.batch.canceled += 1
     this.update(id, { status: 'canceled', error: undefined })
     if (!run) this.settle()
@@ -202,6 +269,13 @@ export class UploadManager {
   }
 
   clearFinished(): void {
+    for (const item of this.state.items) {
+      if (!FINISHED_STATUSES.has(item.status)) continue
+      // A failed multipart upload kept for resuming: release its reservation.
+      const session = this.sessions.get(item.id)
+      if (session) this.releaseServerUpload(session.uploadId)
+      this.sessions.delete(item.id)
+    }
     const items = this.state.items.filter((item) => !FINISHED_STATUSES.has(item.status))
     this.setState({ items, panelOpen: items.length > 0 && this.state.panelOpen })
   }
@@ -218,7 +292,13 @@ export class UploadManager {
       run.controller.abort()
     }
     this.runs.clear()
+    this.sessions.clear()
+    this.thumbnailController.abort()
+    this.thumbnailController = new AbortController()
+    this.thumbnailQueue = []
+    this.thumbnailsActive = 0
     this.policyPromise = null
+    this.policy = null
     this.batch = { completed: 0, failed: 0, canceled: 0 }
     this.setState({ items: [], panelOpen: false })
   }
@@ -259,6 +339,9 @@ export class UploadManager {
     if (!this.policyPromise) {
       const promise = this.deps.getPolicy()
       this.policyPromise = promise
+      promise.then((policy) => {
+        if (this.policyPromise === promise) this.policy = policy
+      })
       promise.catch(() => {
         if (this.policyPromise === promise) this.policyPromise = null
       })
@@ -266,12 +349,36 @@ export class UploadManager {
     return this.policyPromise
   }
 
-  private pump(): void {
+  private multipartThreshold(): number {
+    const threshold = this.policy?.multipartThresholdBytes
+    return typeof threshold === 'number' && threshold > 0
+      ? threshold
+      : DEFAULT_MULTIPART_THRESHOLD_BYTES
+  }
+
+  private isLarge(item: UploadItem): boolean {
+    return item.size >= this.multipartThreshold()
+  }
+
+  private pump(policyUnavailable = false): void {
+    if (!this.policy && !policyUnavailable && this.state.items.some((i) => i.status === 'queued')) {
+      // Scheduling depends on the multipart threshold: load the policy first.
+      // If it can't load, start anyway so the items fail with a proper error.
+      this.loadPolicy().then(
+        () => this.pump(),
+        () => this.pump(true),
+      )
+      return
+    }
     for (const item of this.state.items) {
       if (this.runs.size >= UPLOAD_CONCURRENCY) return
-      if (item.status === 'queued' && !this.runs.has(item.id)) {
-        void this.run(item.id)
-      }
+      if (item.status !== 'queued' || this.runs.has(item.id)) continue
+      const largeActive = this.state.items.some(
+        (other) => this.runs.has(other.id) && this.isLarge(other),
+      )
+      const limit = largeActive || this.isLarge(item) ? LARGE_FILE_CONCURRENCY : UPLOAD_CONCURRENCY
+      if (this.runs.size >= limit) continue
+      void this.run(item.id)
     }
   }
 
@@ -304,51 +411,67 @@ export class UploadManager {
       const invalid = validateFile(file, policy)
       if (invalid) throw new PreValidationError(invalid)
 
-      const checksumSha256 = await this.deps.hash(file)
-      guard()
+      let dto: FileDto
+      if (file.size >= this.thresholdFrom(policy)) {
+        stage = 'transfer'
+        dto = await this.runMultipart(id, run, file, item.folderId)
+      } else {
+        const checksumSha256 = await this.deps.hash(file)
+        guard()
 
-      this.update(id, { status: 'uploading', progress: 0 })
-      // Deliberately NOT tied to the cancel signal: if the user cancels while this short request
-      // is in flight, we still need its uploadId to release the server-side quota reservation
-      // (handled just below). Aborting it would orphan the reservation until it expires.
-      const init = await this.deps.initiate({
-        fileName: file.name,
-        sizeBytes: file.size,
-        mimeType: file.type,
-        checksumSha256,
-        folderId: item.folderId,
-      })
-      run.uploadId = init.uploadId
-      if (run.canceled) {
-        // Canceled while initiate was in flight: release the reservation.
-        this.releaseServerUpload(init.uploadId)
-        throw new UploadCanceledError()
+        this.update(id, { status: 'uploading', progress: 0 })
+        // Deliberately NOT tied to the cancel signal: if the user cancels while this short request
+        // is in flight, we still need its uploadId to release the server-side quota reservation
+        // (handled just below). Aborting it would orphan the reservation until it expires.
+        const init = await this.deps.initiate({
+          fileName: file.name,
+          sizeBytes: file.size,
+          mimeType: file.type,
+          checksumSha256,
+          folderId: item.folderId,
+        })
+        run.uploadId = init.uploadId
+        if (run.canceled) {
+          // Canceled while initiate was in flight: release the reservation.
+          this.releaseServerUpload(init.uploadId)
+          throw new UploadCanceledError()
+        }
+        stage = 'transfer'
+        if (init.method === 'MULTIPART') throw new UnexpectedResponseError()
+        run.s3 = this.deps.sendToS3(init.url, init.fields, file, (fraction) => {
+          if (!run.canceled) this.update(id, { progress: fraction })
+        })
+        await run.s3.promise
+        run.s3 = undefined
+        guard()
+
+        stage = 'complete'
+        this.update(id, { status: 'verifying', progress: 1 })
+        dto = await this.completeWithRetry(init.uploadId, signal)
+        guard()
       }
-
-      stage = 'transfer'
-      run.s3 = this.deps.sendToS3(init.url, init.fields, file, (fraction) => {
-        if (!run.canceled) this.update(id, { progress: fraction })
-      })
-      await run.s3.promise
-      run.s3 = undefined
-      guard()
-
-      stage = 'complete'
-      this.update(id, { status: 'verifying', progress: 1 })
-      const dto = await this.completeWithRetry(init.uploadId, signal)
-      guard()
 
       this.batch.completed += 1
       this.update(id, { status: 'done', progress: 1 })
       const done = this.find(id)
       if (done) this.emit({ type: 'file-completed', item: done, file: dto })
+      this.enqueueThumbnail(file, dto)
     } catch (error) {
       if (run.canceled) return
       const { message, retryable } =
         error instanceof PreValidationError
           ? { message: error.message, retryable: false }
           : toFriendlyError(error)
-      if (stage === 'transfer' && run.uploadId) this.releaseServerUpload(run.uploadId)
+      // A multipart session is kept (not aborted) so Retry can resume it.
+      const resumable = this.sessions.has(id)
+      if (resumable && !retryable) {
+        const session = this.sessions.get(id)
+        this.sessions.delete(id)
+        if (session) this.releaseServerUpload(session.uploadId)
+      }
+      if (stage === 'transfer' && run.uploadId && !resumable) {
+        this.releaseServerUpload(run.uploadId)
+      }
       this.batch.failed += 1
       this.update(id, { status: 'failed', error: message, retryable })
       const failed = this.find(id)
@@ -360,6 +483,175 @@ export class UploadManager {
         this.pump()
         this.settle()
       }
+    }
+  }
+
+  private thresholdFrom(policy: UploadPolicy): number {
+    const threshold = policy.multipartThresholdBytes
+    return typeof threshold === 'number' && threshold > 0 ? threshold : Infinity
+  }
+
+  /** Parts the server already holds with the right size (for resuming). */
+  private uploadedParts(
+    status: UploadStatusResponse,
+    session: MultipartSession,
+    fileSize: number,
+  ): Set<number> {
+    const done = new Set<number>()
+    for (const part of status.uploadedParts ?? []) {
+      const n = part.partNumber
+      if (
+        Number.isInteger(n) &&
+        n >= 1 &&
+        n <= session.partCount &&
+        part.sizeBytes === partSize(n, session.partSizeBytes, fileSize)
+      ) {
+        done.add(n)
+      }
+    }
+    return done
+  }
+
+  /** Try to resume a previous multipart session of this item. */
+  private async resumeSession(
+    id: string,
+    file: File,
+    signal: AbortSignal,
+  ): Promise<{ session: MultipartSession; uploaded: Set<number> } | null> {
+    const session = this.sessions.get(id)
+    if (!session) return null
+    try {
+      const status = await this.deps.status(session.uploadId, signal)
+      if (
+        status.status === RESUMABLE_STATUS &&
+        status.method === 'MULTIPART' &&
+        status.expectedSizeBytes === file.size &&
+        (status.partSizeBytes ?? session.partSizeBytes) === session.partSizeBytes &&
+        (status.partCount ?? session.partCount) === session.partCount
+      ) {
+        return { session, uploaded: this.uploadedParts(status, session, file.size) }
+      }
+    } catch {
+      if (signal.aborted) throw new UploadCanceledError()
+      // Unknown state: start over below.
+    }
+    this.sessions.delete(id)
+    return null
+  }
+
+  private async runMultipart(id: string, run: Run, file: File, folderId: string): Promise<FileDto> {
+    const { signal } = run.controller
+    const guard = () => {
+      if (run.canceled) throw new UploadCanceledError()
+    }
+
+    let resumed = await this.resumeSession(id, file, signal)
+    guard()
+    if (resumed) {
+      run.uploadId = resumed.session.uploadId
+    } else {
+      this.update(id, { status: 'uploading', progress: 0 })
+      // Not tied to the cancel signal, for the same reason as the single-POST path.
+      const init = await this.deps.initiate({
+        fileName: file.name,
+        sizeBytes: file.size,
+        mimeType: file.type,
+        folderId,
+      })
+      run.uploadId = init.uploadId
+      if (run.canceled) {
+        this.releaseServerUpload(init.uploadId)
+        throw new UploadCanceledError()
+      }
+      if (
+        init.method !== 'MULTIPART' ||
+        !(init.partSizeBytes > 0) ||
+        !(init.partCount > 0) ||
+        Math.ceil(file.size / init.partSizeBytes) !== init.partCount
+      ) {
+        throw new UnexpectedResponseError()
+      }
+      const session = {
+        uploadId: init.uploadId,
+        partSizeBytes: init.partSizeBytes,
+        partCount: init.partCount,
+      }
+      this.sessions.set(id, session)
+      resumed = { session, uploaded: new Set() }
+    }
+
+    const { session } = resumed
+    const transfer = async (uploaded: Set<number>) => {
+      const missing: number[] = []
+      let baseBytes = 0
+      for (let n = 1; n <= session.partCount; n += 1) {
+        if (uploaded.has(n)) baseBytes += partSize(n, session.partSizeBytes, file.size)
+        else missing.push(n)
+      }
+      this.update(id, { status: 'uploading', progress: file.size > 0 ? baseBytes / file.size : 0 })
+      await uploadParts({
+        file,
+        session,
+        partNumbers: missing,
+        deps: this.deps,
+        signal,
+        onProgress: (loaded) => {
+          if (!run.canceled) {
+            this.update(id, { progress: Math.min((baseBytes + loaded) / file.size, 1) })
+          }
+        },
+      })
+      guard()
+    }
+
+    await transfer(resumed.uploaded)
+
+    for (let attempt = 0; ; attempt += 1) {
+      this.update(id, { status: 'verifying', progress: 1 })
+      try {
+        const dto = await this.deps.complete(session.uploadId, signal)
+        guard()
+        this.sessions.delete(id)
+        return dto
+      } catch (error) {
+        const notReceived =
+          error instanceof ApiError && error.status === 409 && error.code === 'UPLOAD_NOT_RECEIVED'
+        if (!notReceived || attempt >= this.deps.retryDelaysMs.length) throw error
+        guard()
+        // Some parts are missing: ask which, re-upload them, then complete again.
+        const status = await this.deps.status(session.uploadId, signal)
+        guard()
+        if (status.status !== RESUMABLE_STATUS) throw error
+        await transfer(this.uploadedParts(status, session, file.size))
+      }
+    }
+  }
+
+  private enqueueThumbnail(file: File, dto: FileDto): void {
+    if (dto.hasThumbnail || (dto.category !== 'photo' && dto.category !== 'video')) return
+    this.thumbnailQueue.push({ file, dto })
+    this.pumpThumbnails()
+  }
+
+  private pumpThumbnails(): void {
+    while (this.thumbnailsActive < THUMBNAIL_CONCURRENCY && this.thumbnailQueue.length > 0) {
+      const job = this.thumbnailQueue.shift() as ThumbnailJob
+      const controller = this.thumbnailController
+      this.thumbnailsActive += 1
+      // Thumbnails are best effort: a failure never changes the upload's status.
+      Promise.resolve()
+        .then(() => this.deps.makeThumbnail(job.file, job.dto, controller.signal))
+        .then((updated) => {
+          if (updated && !controller.signal.aborted) {
+            this.emit({ type: 'thumbnail-ready', file: updated })
+          }
+        })
+        .catch(() => undefined)
+        .finally(() => {
+          if (controller !== this.thumbnailController) return
+          this.thumbnailsActive -= 1
+          this.pumpThumbnails()
+        })
     }
   }
 

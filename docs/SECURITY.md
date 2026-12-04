@@ -85,6 +85,13 @@ Browser ↔ Nginx/API (untrusted input) · API ↔ AWS (trusted via IAM) · Brow
 - **Honest deletion reporting:** with versioning enabled, permanent delete reports `versionsRetained: true`; the UI must not claim destruction (see PRIVACY.md).
 - **Bounded search:** substring search runs within the user's own name index (never a table scan) and evaluates at most ~2000 names per request.
 
+## Controls implemented in Phase 5
+
+- **Multipart integrity:** every part URL signs its exact Content-Length and SHA-256 header. S3 rejects altered bytes, a missing checksum or a wrong length (verified on the real bucket). Completion requires all parts 1…N with exact sizes, then checks the composite checksum, SSE-S3 and file signature.
+- **Bounded multipart:** at most 20 GiB per file, at most 10,000 parts, part numbers validated, URLs presigned just in time in batches of at most 20 (15-minute expiry), sessions expire after 24 h. The quota is reserved up front, and abort/expiry/failure abort the S3 upload and release the quota. A lifecycle rule is the backstop.
+- **Thumbnails:** generated in the browser by canvas re-encoding (EXIF/GPS dropped, nothing sent to third parties). Uploaded with a presigned POST pinned to a fixed per-file key, `image/webp`, exact size ≤ 512 KB, SHA-256 and SSE-S3. Verified (including the WebP signature) before use, served only to the owner via short-lived redirects, and deleted with the file.
+- **Browser-reported media metadata** (dimensions, duration) is range-validated and only ever displayed. It's never used for security decisions.
+
 ## Known limitations and open risks
 
 - **Cognito and DynamoDB are not deployed yet.** The complete login has only been tested against a real `aws-jwt-verify` verifier with locally signed tokens and a fake token endpoint, never against live Cognito. Verify a real sign-in after deployment.
@@ -97,7 +104,8 @@ Browser ↔ Nginx/API (untrusted input) · API ↔ AWS (trusted via IAM) · Brow
 - **No malware scanning.** Files are *not* malware-scanned. The signature check only confirms the file *type*; it does not detect malicious content inside a valid file. A quarantine status and scanning hook are planned (see below).
 - **Presigned URLs are bearer tokens** until they expire (≤ 15 min upload, ≤ 30 min playback). Anyone who obtains one in that window can use it.
 - **With S3 versioning on,** deleting a rejected or aborted object leaves a delete marker and a noncurrent version until lifecycle or an admin purges it.
-- Files over 100 MB are not supported until multipart upload (Phase 5).
+- **Multipart whole-file hash:** large files are verified per part (S3-enforced SHA-256 per part plus a composite), not by a single whole-file SHA-256, which would require reading the whole file in the browser or server.
+- **Thumbnail bytes are not counted towards the quota** (≤ 512 KB each, typically 20–80 KB).
 - **Cascades are not atomic.** Trashing, restoring or deleting a large folder is a sequence of per-item transactions. Counters stay consistent per item, and every operation is resumable by repeating it, but a crash mid-way leaves a partially processed tree until the action is repeated.
 - **Search cost grows with library size** (substring filter over the user's name index). A dedicated search service would be a paid add-on.
 

@@ -320,6 +320,9 @@ describe('trash, restore and permanent delete', () => {
       expect.arrayContaining([
         `dev/users/${USER_A}/originals/${f1.id}`,
         `dev/users/${USER_A}/originals/${f2.id}`,
+        // Thumbnails are always removed with their file (even unverified leftovers).
+        `dev/users/${USER_A}/thumbnails/${f1.id}.webp`,
+        `dev/users/${USER_A}/thumbnails/${f2.id}.webp`,
       ]),
     );
     expect(

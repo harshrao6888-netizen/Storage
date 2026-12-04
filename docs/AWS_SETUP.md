@@ -8,6 +8,7 @@
 |---|---|
 | S3 bucket reachable with backend credentials (`HeadBucket`) | ✅ PASS |
 | Upload/verify/download/delete under `dev/` (`npm run check:upload`, synthetic file) | ✅ PASS: existing IAM policy allows it; S3 enforces checksum, size, type and key |
+| Multipart create/part/list/complete/abort under `dev/` (`npm run check:multipart`, synthetic ~5 MB) | ✅ PASS: existing IAM policy allows it, including `AbortMultipartUpload` and `ListMultipartUploadParts`; no IAM change needed |
 | Encryption, Block Public Access, Object Ownership, policy status, versioning, CORS, lifecycle | ⛔ DENIED to the backend identity. This is expected least privilege, so verify manually (below). |
 | Cognito user pool | Not created. Template ready: `infrastructure/cloudformation/personal-drive.yaml` (§7) |
 | DynamoDB table | Not created. Same template |
@@ -29,8 +30,11 @@
 | `TRUST_PROXY` | no | `0` | Reverse-proxy hops to trust (`1` behind Nginx) |
 | `RATE_LIMIT_WINDOW_MS` / `RATE_LIMIT_MAX` | no | `900000` / `2000` | Global per-IP API limit (galleries and bulk uploads make many requests). Login has its own 30 / 15 min limit; upload initiation 1000 / 15 min per user. |
 | `REQUEST_TIMEOUT_MS` | no | `30000` | Per-request timeout |
-| `MAX_SINGLE_UPLOAD_BYTES` | no | `104857600` | Largest single-request upload (100 MB); bigger files need multipart (Phase 5) |
-| `UPLOAD_URL_TTL_SECONDS` | no | `900` | Presigned upload form validity |
+| `MAX_SINGLE_UPLOAD_BYTES` | no | `104857600` | Files below this use one request; larger ones use multipart |
+| `MAX_FILE_SIZE_BYTES` | no | `21474836480` | Largest file accepted (20 GiB) |
+| `MULTIPART_PART_SIZE_BYTES` | no | `16777216` | Preferred part size (16 MiB; raised automatically to stay ≤ 10,000 parts) |
+| `MULTIPART_SESSION_TTL_HOURS` | no | `24` | How long a large upload may take before it expires |
+| `UPLOAD_URL_TTL_SECONDS` | no | `900` | Presigned upload form / part URL validity |
 | `DOWNLOAD_URL_TTL_SECONDS` | no | `300` | Download and image/PDF preview link validity |
 | `MEDIA_URL_TTL_SECONDS` | no | `1800` | Video/audio playback link validity |
 
@@ -76,43 +80,40 @@ Check in **S3 → bucket → Permissions / Properties**:
 }
 ```
 
-## 3. S3 CORS (required for Phase 3 browser uploads)
+## 3. S3 CORS (required for browser uploads; **updated in Phase 5**)
 
-Browsers upload straight to S3, so S3 must allow requests from your app's address. The rule is in [infrastructure/s3-cors.json](../infrastructure/s3-cors.json):
+Browsers upload straight to S3, so S3 must allow requests from your app's address. Phase 5 adds `PUT` (large-file parts) and the `x-amz-checksum-sha256` header. The rule is in [infrastructure/s3-cors.json](../infrastructure/s3-cors.json):
 
 ```json
 [
   {
     "ID": "personal-drive-browser-uploads",
     "AllowedOrigins": ["http://localhost:5173"],
-    "AllowedMethods": ["POST", "GET", "HEAD"],
-    "AllowedHeaders": ["content-type"],
+    "AllowedMethods": ["POST", "PUT", "GET", "HEAD"],
+    "AllowedHeaders": ["content-type", "x-amz-checksum-sha256"],
     "ExposeHeaders": ["ETag"],
     "MaxAgeSeconds": 600
   }
 ]
 ```
 
-**Apply (console):** S3 → your bucket → **Permissions** → scroll to **Cross-origin resource sharing (CORS)** → **Edit** → paste the JSON → **Save changes**.
+**Apply (console):** S3 → your bucket → **Permissions** → **Cross-origin resource sharing (CORS)** → **Edit** → replace with the JSON → **Save changes**.
 
 - CORS does **not** make anything public. It only tells browsers which website may *talk to* S3; every request still needs a valid presigned signature.
 - Never use `"*"` as an origin. For production, add your https domain to `AllowedOrigins`.
-- `PUT` is added in Phase 5 (multipart uploads).
 
-## 4. Lifecycle rule (abort incomplete multipart uploads)
+## 4. Lifecycle rule: abort incomplete multipart uploads (recommended in Phase 5)
+
+Unfinished multipart uploads keep their parts (billed as storage) and are **invisible** in the S3 console's object list. The app aborts them on cancel, failure and expiry, but a closed laptop can leave some behind. This rule cleans them up after 7 days. It's in [infrastructure/s3-lifecycle.json](../infrastructure/s3-lifecycle.json):
 
 ```json
-{
-  "Rules": [{
-    "ID": "abort-incomplete-multipart-7d",
-    "Status": "Enabled",
-    "Filter": { "Prefix": "" },
-    "AbortIncompleteMultipartUpload": { "DaysAfterInitiation": 7 }
-  }]
-}
+{ "Rules": [{ "ID": "abort-incomplete-multipart-7d", "Status": "Enabled", "Filter": { "Prefix": "" },
+              "AbortIncompleteMultipartUpload": { "DaysAfterInitiation": 7 } }] }
 ```
 
-This rule only cleans up *unfinished* uploads and never touches completed objects. **No storage-class transitions and no expiration rules.**
+**Apply (console):** S3 → bucket → **Management** → **Create lifecycle rule** → name `abort-incomplete-multipart-7d` → **Apply to all objects in the bucket** (acknowledge) → under *Lifecycle rule actions* tick only **Delete expired object delete markers or incomplete multipart uploads** → **Delete incomplete multipart uploads**, 7 days → **Create rule**.
+
+It only affects *unfinished* uploads. It never touches completed files or old versions. **No storage-class transitions and no expiration rules.**
 
 ## 5. IAM: least-privilege policy for the backend
 

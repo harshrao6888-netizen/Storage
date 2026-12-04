@@ -1,5 +1,11 @@
 import { API_BASE, apiFetch, apiFetchWithMeta } from '@/services/api'
-import type { FileCategory, FileDto, ListMeta } from '@/types/api'
+import type {
+  FileCategory,
+  FileDto,
+  ListMeta,
+  ThumbnailUploadRequest,
+  ThumbnailUploadResponse,
+} from '@/types/api'
 
 export type FileSort = 'name' | 'date' | 'size'
 export type SortOrder = 'asc' | 'desc'
@@ -100,4 +106,33 @@ export function filePreviewUrl(id: string): string {
 /** Same-origin endpoint that redirects to an attachment download. Navigate to it. */
 export function fileDownloadUrl(id: string): string {
   return `${API_BASE}/files/${encodeURIComponent(id)}/download`
+}
+
+/**
+ * Same-origin endpoint that redirects to a short-lived thumbnail URL (404 when
+ * there is none). Use directly as an `<img src>`; never fetch or store it.
+ */
+export function fileThumbnailUrl(id: string): string {
+  return `${API_BASE}/files/${encodeURIComponent(id)}/thumbnail`
+}
+
+/** Ask for a presigned POST to upload a browser-generated WebP thumbnail. */
+export function requestThumbnailUpload(
+  id: string,
+  body: ThumbnailUploadRequest,
+  signal?: AbortSignal,
+): Promise<ThumbnailUploadResponse> {
+  return apiFetch<ThumbnailUploadResponse>(`/files/${encodeURIComponent(id)}/thumbnail`, {
+    method: 'POST',
+    body: JSON.stringify(body),
+    signal,
+  })
+}
+
+export function completeThumbnail(id: string, signal?: AbortSignal): Promise<FileDto> {
+  return apiFetch<FileDto>(`/files/${encodeURIComponent(id)}/thumbnail/complete`, {
+    method: 'POST',
+    body: '{}',
+    signal,
+  })
 }
