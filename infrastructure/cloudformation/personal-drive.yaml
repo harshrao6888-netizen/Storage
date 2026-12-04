@@ -16,6 +16,13 @@ Parameters:
     Default: http://localhost:5173
     AllowedPattern: '^https?://[a-zA-Z0-9.-]+(:[0-9]{1,5})?$'
     Description: Exact SPA origin (no trailing slash). Use https for prod.
+  SecondAppOrigin:
+    Type: String
+    Default: ''
+    AllowedPattern: '^(https://[a-zA-Z0-9.-]+(:[0-9]{1,5})?)?$'
+    Description: >-
+      Optional second https origin allowed to sign in (e.g. the live site while the same pool is
+      still used for local development). Leave empty for a single origin.
   CognitoDomainPrefix:
     Type: String
     AllowedPattern: '^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$'
@@ -37,6 +44,7 @@ Parameters:
 Conditions:
   AttachToUser: !Not [!Equals [!Ref BackendIamUserName, '']]
   PitrEnabled: !Equals [!Ref EnablePointInTimeRecovery, 'true']
+  HasSecondOrigin: !Not [!Equals [!Ref SecondAppOrigin, '']]
 
 Resources:
   # ------------------------------------------------------------------ Cognito
@@ -95,8 +103,10 @@ Resources:
       SupportedIdentityProviders: [COGNITO]
       CallbackURLs:
         - !Sub '${AppOrigin}/api/v1/auth/callback'
+        - !If [HasSecondOrigin, !Sub '${SecondAppOrigin}/api/v1/auth/callback', !Ref AWS::NoValue]
       LogoutURLs:
         - !Sub '${AppOrigin}/signed-out'
+        - !If [HasSecondOrigin, !Sub '${SecondAppOrigin}/signed-out', !Ref AWS::NoValue]
       ExplicitAuthFlows:
         - ALLOW_USER_SRP_AUTH
         - ALLOW_REFRESH_TOKEN_AUTH

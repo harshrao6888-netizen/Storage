@@ -1,10 +1,23 @@
 [
   {
     "ID": "personal-drive-browser-uploads",
-    "AllowedOrigins": ["http://localhost:5173"],
-    "AllowedMethods": ["POST", "PUT", "GET", "HEAD"],
-    "AllowedHeaders": ["content-type", "x-amz-checksum-sha256"],
-    "ExposeHeaders": ["ETag"],
+    "AllowedOrigins": [
+      "http://localhost:5173",
+      "https://drive.harsh-yadav.in"
+    ],
+    "AllowedMethods": [
+      "POST",
+      "PUT",
+      "GET",
+      "HEAD"
+    ],
+    "AllowedHeaders": [
+      "content-type",
+      "x-amz-checksum-sha256"
+    ],
+    "ExposeHeaders": [
+      "ETag"
+    ],
     "MaxAgeSeconds": 600
   }
 ]
