@@ -33,6 +33,10 @@ export function UploadEvents() {
           void queryClient.invalidateQueries({ queryKey: queryKeys.storage })
           setAnnouncement(`Upload failed: ${event.item.name}. ${event.item.error ?? ''}`.trim())
           break
+        case 'thumbnail-ready':
+          // Show the new thumbnail wherever the file is listed.
+          void invalidateGroup(queryClient, 'itemChanged')
+          break
         case 'upload-released':
           void queryClient.invalidateQueries({ queryKey: queryKeys.storage })
           break

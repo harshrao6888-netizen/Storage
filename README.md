@@ -2,7 +2,7 @@
 
 A private, single-owner cloud drive for photos, videos and documents, built on Amazon S3. Files upload and download **directly between the browser and S3** through short-lived presigned URLs. The API handles only metadata, authorization and quotas.
 
-> **Status:** Phase 4 (folders, rename/move/star, trash and restore, search, storage dashboard) is code complete on top of Phase 3 uploads. Files up to 100 MB. See [docs/DEVELOPMENT_PROGRESS.md](docs/DEVELOPMENT_PROGRESS.md).
+> **Status:** Phase 5 (large-file multipart uploads up to 20 GB, thumbnails, photo gallery, video player, installable PWA) is code complete. Large uploads require the updated S3 CORS rule (docs/AWS_SETUP.md §3). See [docs/DEVELOPMENT_PROGRESS.md](docs/DEVELOPMENT_PROGRESS.md).
 
 ## Stack
 

@@ -2,6 +2,7 @@ import type { ReactNode } from 'react'
 import { Link } from 'react-router'
 import { PageHeader } from '@/components/PageHeader'
 import { Button } from '@/components/ui/button'
+import { InstallAppSection } from '@/features/pwa/InstallAppSection'
 import { BackendStatus } from '@/features/settings/BackendStatus'
 import { ThemeSelector } from '@/features/settings/ThemeSelector'
 
@@ -49,6 +50,13 @@ export function SettingsPage() {
           <Button asChild variant="outline">
             <Link to="/storage">Open storage dashboard</Link>
           </Button>
+        </SettingsSection>
+        <SettingsSection
+          id="install-title"
+          title="Install app"
+          description="Add Personal Drive to your home screen or desktop for quick access."
+        >
+          <InstallAppSection />
         </SettingsSection>
         <SettingsSection
           id="status-title"

@@ -26,7 +26,9 @@ import type {
   ObjectStorage,
   PresignedPostRequest,
   PresignGetRequest,
+  PresignPartRequest,
   StoredObjectInfo,
+  StoredPart,
 } from '../src/services/objectStorage.ts';
 import { UploadService } from '../src/services/uploadService.ts';
 import type { SessionStore } from '../src/repositories/sessionRepository.ts';
@@ -175,8 +177,13 @@ export class MemoryMetadataStore implements MetadataStore {
   createFolder(): Promise<void> {
     return this.unsupported();
   }
-  saveFile(): Promise<WriteResult> {
-    return this.unsupported();
+  /** Version-checked save without counter changes (quota deltas: see tests/dynamo). */
+  async saveFile(next: FileRecord, expectedVersion: number, delta?: unknown): Promise<WriteResult> {
+    if (delta) return this.unsupported();
+    const k = `${next.userId}/${next.fileId}`;
+    if (this.files.get(k)?.version !== expectedVersion) return 'CONFLICT';
+    this.files.set(k, { ...next });
+    return 'OK';
   }
   saveFolder(): Promise<WriteResult> {
     return this.unsupported();
@@ -322,6 +329,50 @@ export class FakeObjectStorage implements ObjectStorage {
     this.deleted.push(key);
     this.objects.delete(key);
   }
+  // ---- multipart (in-memory) ----
+  readonly multiparts = new Map<string, { key: string; parts: Map<number, Buffer> }>();
+  readonly partPresigns: PresignPartRequest[] = [];
+  readonly aborted: string[] = [];
+  private multipartSeq = 0;
+  async createMultipart(key: string) {
+    const id = `mpu-${++this.multipartSeq}`;
+    this.multiparts.set(id, { key, parts: new Map() });
+    return id;
+  }
+  async presignPart(req: PresignPartRequest) {
+    this.partPresigns.push(req);
+    return {
+      url: `https://synthetic-test-bucket.s3.us-east-1.amazonaws.com/${req.key}?partNumber=${req.partNumber}&X-Amz-Signature=synthetic`,
+      headers: { 'x-amz-checksum-sha256': req.checksumSha256 },
+    };
+  }
+  /** Simulates the browser PUT of one part. */
+  putPart(uploadId: string, partNumber: number, bytes: Buffer) {
+    this.multiparts.get(uploadId)!.parts.set(partNumber, bytes);
+  }
+  async listParts(_key: string, uploadId: string): Promise<StoredPart[] | null> {
+    const mpu = this.multiparts.get(uploadId);
+    if (!mpu) return null;
+    return [...mpu.parts.entries()]
+      .sort(([a], [b]) => a - b)
+      .map(([partNumber, bytes]) => ({
+        partNumber,
+        sizeBytes: bytes.length,
+        etag: `"etag-${partNumber}"`,
+        checksumSha256: createHash('sha256').update(bytes).digest('base64'),
+      }));
+  }
+  async completeMultipart(key: string, uploadId: string, parts: StoredPart[]) {
+    const mpu = this.multiparts.get(uploadId)!;
+    const bytes = Buffer.concat(parts.map((p) => mpu.parts.get(p.partNumber)!));
+    this.put(key, bytes, { checksum: `${'C'.repeat(43)}=-${parts.length}` });
+    this.multiparts.delete(uploadId);
+  }
+  async abortMultipart(_key: string, uploadId: string) {
+    this.aborted.push(uploadId);
+    this.multiparts.delete(uploadId);
+  }
+
   async presignGet(req: PresignGetRequest) {
     this.gets.push(req);
     return `https://synthetic-test-bucket.s3.us-east-1.amazonaws.com/${req.key}?X-Amz-Signature=synthetic-presigned-signature`;

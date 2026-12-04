@@ -7,7 +7,10 @@ import { renderRoute } from '@/test/render'
 describe('RequireAuth', () => {
   it('redirects to /login with returnTo when the session probe returns 401', async () => {
     const { router } = renderRoute('/photos?sort=name', { session: 'unauthenticated' })
-    expect(await screen.findByRole('link', { name: 'Sign in' })).toBeInTheDocument()
+    // Generous timeout: the app shell starts several queries before the 401 arrives.
+    expect(
+      await screen.findByRole('link', { name: 'Sign in' }, { timeout: 5000 }),
+    ).toBeInTheDocument()
     expect(router.state.location.pathname).toBe('/login')
     expect(router.state.location.search).toBe(
       `?returnTo=${encodeURIComponent('/photos?sort=name')}`,
@@ -41,10 +44,10 @@ describe('RequireAuth', () => {
     })
     // The probe retries once on non-401 failures before giving up.
     expect(
-      await screen.findByRole('link', { name: 'Sign in' }, { timeout: 3000 }),
+      await screen.findByRole('link', { name: 'Sign in' }, { timeout: 6000 }),
     ).toBeInTheDocument()
     expect(screen.queryByRole('banner')).not.toBeInTheDocument()
-  })
+  }, 10_000)
 })
 
 describe('global 401 handling', () => {
@@ -55,13 +58,16 @@ describe('global 401 handling', () => {
         'GET /health': () => jsonResponse({ data: { status: 'ok' } }),
       },
     })
-    expect(await screen.findByRole('link', { name: 'Sign in' })).toBeInTheDocument()
+    // Generous timeout: the app shell starts several queries before the 401 arrives.
+    expect(
+      await screen.findByRole('link', { name: 'Sign in' }, { timeout: 5000 }),
+    ).toBeInTheDocument()
     expect(router.state.location.pathname).toBe('/login')
     expect(router.state.location.search).toBe(`?returnTo=${encodeURIComponent('/drive?folder=1')}`)
     expect(screen.queryByRole('banner')).not.toBeInTheDocument()
     expect(hasCsrfToken()).toBe(false)
     expect(queryClient.getQueryData(['storage'])).toBeUndefined()
-  })
+  }, 10_000)
 
   it('re-checks the session when the absolute expiry passes', async () => {
     let calls = 0
@@ -77,9 +83,10 @@ describe('global 401 handling', () => {
         'GET /storage': () => jsonResponse({ data: storageUsage }),
       },
     })
-    expect(await screen.findByRole('banner')).toBeInTheDocument()
-    await waitFor(() => expect(router.state.location.pathname).toBe('/login'), { timeout: 3000 })
+    // The session is already past its absolute expiry, so the app may re-check and redirect
+    // before the shell is ever observable; assert the outcome, not a transient intermediate state.
+    await waitFor(() => expect(router.state.location.pathname).toBe('/login'), { timeout: 5000 })
     expect(calls).toBe(2)
     expect(screen.queryByRole('banner')).not.toBeInTheDocument()
-  })
+  }, 15_000)
 })

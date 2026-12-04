@@ -35,7 +35,8 @@ export const storageUsage = {
 }
 
 export const uploadPolicy = {
-  maxFileSizeBytes: 100 * 1024 * 1024,
+  maxFileSizeBytes: 20 * 1024 ** 3, // 20 GiB
+  multipartThresholdBytes: 100 * 1024 * 1024,
   allowed: [
     { extension: 'jpg', mimeTypes: ['image/jpeg'], category: 'photo' },
     { extension: 'png', mimeTypes: ['image/png'], category: 'photo' },

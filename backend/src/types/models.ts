@@ -41,6 +41,8 @@ export interface FileRecord {
   /** Base64 SHA-256 of the object content, verified against S3. */
   checksum?: string;
   thumbnailKey?: string;
+  /** A thumbnail upload authorised but not yet verified. */
+  thumbnailPending?: { checksumSha256: string; sizeBytes: number; expiresAt: string };
   uploadStatus: UploadStatus;
   isStarred: boolean;
   durationSec?: number;
@@ -83,9 +85,12 @@ export interface UploadSessionRecord {
   userId: string;
   fileId: string;
   s3Key: string;
+  /** POST = single presigned POST; MULTIPART = S3 multipart upload. */
+  method?: 'POST' | 'MULTIPART';
   multipartUploadId?: string;
   expectedSizeBytes: number;
   partSizeBytes?: number;
+  partCount?: number;
   uploadedParts: UploadedPart[];
   status: UploadSessionStatus;
   expiresAt: string;

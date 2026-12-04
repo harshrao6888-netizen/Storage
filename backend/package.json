@@ -15,7 +15,8 @@
     "check:s3": "node --env-file-if-exists=.env src/scripts/check-s3.ts",
     "audit:prod": "npm audit --omit=dev",
     "check:upload": "node --env-file-if-exists=.env src/scripts/check-upload.ts",
-    "test:dynamo": "vitest run --config vitest.dynamo.config.ts"
+    "test:dynamo": "vitest run --config vitest.dynamo.config.ts",
+    "check:multipart": "node --env-file-if-exists=.env src/scripts/check-multipart.ts"
   },
   "type": "module",
   "dependencies": {

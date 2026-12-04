@@ -59,6 +59,7 @@ function VideoPreview({ file }: { file: FileDto }) {
   return (
     <video
       controls
+      playsInline
       preload="metadata"
       src={filePreviewUrl(file.id)}
       aria-label={file.name}

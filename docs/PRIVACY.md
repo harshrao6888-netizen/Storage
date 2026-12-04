@@ -6,7 +6,9 @@ Personal Drive stores private photos, videos and documents. These rules apply to
 
 - **No third parties:** no analytics, tracking, ads, external fonts/CDNs for private pages, external AI or vision APIs, external thumbnail services or image proxies.
 - **No facial recognition and no location tracking.** EXIF/GPS is never extracted for features.
-- **Thumbnails** are generated in your browser and re-encoded to WebP, which strips EXIF/GPS. Originals are never modified.
+- **Thumbnails** are generated in your browser and re-encoded to WebP (≤ 480 px, ≤ 512 KB), which strips EXIF/GPS. Originals are never modified, and nothing is sent to an external service. Thumbnails are private, served only to you through short-lived links, and deleted with their file.
+- **Photo grouping uses the upload date**, not the camera's capture date (EXIF is deliberately not read).
+- **The installable app (PWA) caches only the app's own code and icons.** API responses, photos, videos, thumbnails and S3 links are never cached by the service worker. It does **not** do automatic background backup of your phone's gallery: uploads run only while the app is open.
 - **Logs** never contain file contents, original file names, folder names, emails, presigned URLs, tokens or cookies. The access log records method, path (IDs only), status and duration.
 - **Audit events** record the action, resource id, result and time. They contain no names and no IP addresses.
 - **No public sharing** exists. Nothing is visible before authentication.

@@ -8,6 +8,8 @@ import {
   emptyBodySchema,
   initiateUploadSchema,
   listFilesQuerySchema,
+  presignPartsSchema,
+  thumbnailSchema,
 } from '../validators/uploads.ts';
 
 /** Per-user ceiling on new uploads (keyed by the authenticated user, not IP). */
@@ -44,6 +46,14 @@ export function createUploadRouter(services: AppServices): Router {
     const input = initiateUploadSchema.parse(req.body ?? {});
     const result = await uploadService.initiate(getAuth(req).userId, input);
     res.status(201).json({ data: result });
+  });
+
+  // Multipart: presign a small batch of parts just in time (URLs are never stored).
+  router.post('/:id/parts/presign', async (req, res) => {
+    const { parts } = presignPartsSchema.parse(req.body ?? {});
+    res.json({
+      data: await uploadService.presignParts(getAuth(req).userId, String(req.params.id), parts),
+    });
   });
 
   router.post('/:id/complete', async (req, res) => {
@@ -87,6 +97,27 @@ export function createFileRouter(services: AppServices): Router {
   // the response itself is no-store and sent with Referrer-Policy: no-referrer.
   router.get('/:id/preview', async (req, res) => {
     res.redirect(302, await fileService.previewUrl(getAuth(req).userId, String(req.params.id)));
+  });
+
+  router.get('/:id/thumbnail', async (req, res) => {
+    res.redirect(302, await fileService.thumbnailUrl(getAuth(req).userId, String(req.params.id)));
+  });
+
+  router.post('/:id/thumbnail', async (req, res) => {
+    const input = thumbnailSchema.parse(req.body ?? {});
+    const post = await fileService.initiateThumbnail(
+      getAuth(req).userId,
+      String(req.params.id),
+      input,
+    );
+    res.json({ data: post });
+  });
+
+  router.post('/:id/thumbnail/complete', async (req, res) => {
+    emptyBodySchema.parse(req.body ?? {});
+    res.json({
+      data: await fileService.completeThumbnail(getAuth(req).userId, String(req.params.id)),
+    });
   });
 
   router.get('/:id/download', async (req, res) => {

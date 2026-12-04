@@ -155,9 +155,41 @@ TrashItemDto = { type: 'file'|'folder', id, name, deletedAt, originalParentId, s
 
 Cascade operations are bounded at 20,000 items per request; repeat the request to continue a larger tree.
 
+### Large files: multipart uploads (Phase 5)
+
+`GET /uploads/policy` → `{ maxFileSizeBytes /* 20 GiB */, multipartThresholdBytes /* 100 MiB */, allowed }`.
+
+Files ≥ `multipartThresholdBytes` call `POST /uploads/initiate` **without** `checksumSha256` and receive:
+
+```json
+201 { "data": { "uploadId": "…", "fileId": "…", "method": "MULTIPART", "partSizeBytes": 16777216, "partCount": 64, "expiresAt": "…(24 h)" } }
+```
+
+Part *n* is bytes `[(n-1)·partSize, min(n·partSize, size))`.
+
+**`POST /uploads/:id/parts/presign`** `{ "parts": [{ "partNumber": 1, "checksumSha256": "<base64 SHA-256 of that part>" }] }` (1–20 per call)
+→ `{ data: { parts: [{ partNumber, url, headers: { "x-amz-checksum-sha256": "…" } }], expiresAt } }`
+
+The client `PUT`s each part to its `url` with exactly those headers. The URL signs the checksum header **and the exact Content-Length**, so S3 rejects altered bytes (BadDigest), a missing header (SignatureDoesNotMatch) or a wrong length. This was verified against the real bucket (`npm run check:multipart`).
+
+**`GET /uploads/:id/status`** adds `method`, `partSizeBytes`, `partCount` and `uploadedParts: [{ partNumber, sizeBytes }]`, used to resume.
+
+**`POST /uploads/:id/complete`** lists the parts and requires all 1…N present with exact sizes and SHA-256 checksums, completes the upload, then checks the total size, composite checksum (`…-N`), SSE-S3 and file signature. Missing parts → `409 UPLOAD_NOT_RECEIVED`; wrong sizes or content → `422` (upload aborted, quota released).
+
+**`POST /uploads/:id/abort`** also aborts the S3 multipart upload.
+
+### Thumbnails (Phase 5)
+
+| Method & path | Body | Result |
+|---|---|---|
+| `POST /files/:id/thumbnail` | `{ sizeBytes ≤ 524288, checksumSha256, width?, height?, durationSec? }` | Presigned POST `{ url, fields }` for `users/{u}/thumbnails/{fileId}.webp` (image/webp, exact size, SHA-256, SSE-S3, 5 min). Photos/videos only (`415` otherwise) |
+| `POST /files/:id/thumbnail/complete` | `{}` | `FileDto` with `hasThumbnail: true`. Verifies size, SHA-256, SSE and the WebP signature; otherwise deletes the object → `422` |
+| `GET /files/:id/thumbnail` | | `302` to a 5-minute inline URL, or `404` |
+
+`FileDto` gains `hasThumbnail`, `width?`, `height?` and `durationSec?` (measured by the browser; display only).
+
 ## Planned
 
-| Phase | Method & path | Purpose |
-|---|---|---|
-| 5 | `POST /uploads/:id/parts/presign` | Multipart upload parts (files > 100 MB) |
-| 5 | `GET /files/:id/thumbnail` | Private thumbnails |
+| Phase | Item |
+|---|---|
+| 6 | Production deployment endpoints are unchanged; security review only |

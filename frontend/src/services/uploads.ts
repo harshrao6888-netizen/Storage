@@ -5,7 +5,10 @@ import type {
   FileDto,
   InitiateUploadRequest,
   InitiateUploadResponse,
+  PresignPartRequest,
+  PresignPartsResponse,
   UploadPolicy,
+  UploadStatusResponse,
 } from '@/types/api'
 
 export function getUploadPolicy(signal?: AbortSignal): Promise<UploadPolicy> {
@@ -19,6 +22,29 @@ export function initiateUpload(
   return apiFetch<InitiateUploadResponse>('/uploads/initiate', {
     method: 'POST',
     body: JSON.stringify(body),
+    signal,
+  })
+}
+
+/** Presign 1–20 multipart parts. The returned URLs are used immediately and never kept. */
+export function presignParts(
+  uploadId: string,
+  parts: readonly PresignPartRequest[],
+  signal?: AbortSignal,
+): Promise<PresignPartsResponse> {
+  return apiFetch<PresignPartsResponse>(`/uploads/${encodeURIComponent(uploadId)}/parts/presign`, {
+    method: 'POST',
+    body: JSON.stringify({ parts }),
+    signal,
+  })
+}
+
+export function getUploadStatus(
+  uploadId: string,
+  signal?: AbortSignal,
+): Promise<UploadStatusResponse> {
+  return apiFetch<UploadStatusResponse>(`/uploads/${encodeURIComponent(uploadId)}/status`, {
+    method: 'GET',
     signal,
   })
 }
