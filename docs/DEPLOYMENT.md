@@ -1,6 +1,6 @@
 # Deployment
 
-**Status:** production packaging is complete and tested locally (Phase 6). **Nothing has been deployed.** Every step below creates AWS resources or costs money and needs your approval before you run it.
+**Status:** live at https://drive.harsh-yadav.in since 2026-12-04 (see *Current deployment*). Every step below creates AWS resources or costs money; run it only with the owner's approval.
 
 ## Target topology (single EC2 instance)
 
@@ -27,6 +27,7 @@ Browser ⇄ S3 (presigned URLs) · Browser ⇄ Cognito managed login · api → 
 | `infrastructure/iam/backend-runtime-policy.json` | Least-privilege role policy (see below) |
 | `infrastructure/iam/ec2-trust-policy.json` | Lets EC2 assume the role |
 | `infrastructure/iam/prod-bucket-policy.json` | HTTPS-only bucket policy |
+| `infrastructure/server/` | Certificate renewal script + systemd timer |
 
 **Verified locally:**
 - **Images:** the API runs as uid 1000 (`node`) with read-only `/app` and no `.env` or keys inside the image; web runs as uid 101.
@@ -81,29 +82,62 @@ The diagnostics scripts (`check:s3`, `check:upload`, `check:multipart`) are for 
    - **Metadata:** set `HttpTokens=required` (IMDSv2) and **`HttpPutResponseHopLimit=2`**, which containers need in order to reach IMDS.
    - **Security group:** inbound 443 and 80 from anywhere, and **no port 22**. Outbound is the default.
    - **Elastic IP and DNS:** attach an Elastic IP and point an A record for `<domain>` at it.
-4. **Install:** `dnf install -y docker git certbot`. Install the docker compose plugin, enable docker, then `git clone` the repo.
-5. **TLS:**
-   - First issuance: `certbot certonly --standalone -d <domain>` (run before starting the stack, since port 80 must be free).
-   - Renewal: use the webroot `/var/www/certbot` with a systemd timer: `certbot renew --webroot -w /var/www/certbot --deploy-hook "docker compose -f /opt/personal-drive/docker-compose.yml exec web nginx -s reload"`.
-6. **Configuration (on the server only):** create `backend/.env.production` with `chmod 600` and owned by root:
+4. **Install** (Amazon Linux 2023; in the Session Manager terminal):
+   ```bash
+   sudo dnf update -y && sudo dnf install -y docker git && sudo systemctl enable --now docker
+   # Docker Compose plugin — pick the binary matching `uname -m` (x86_64 or aarch64):
+   sudo mkdir -p /usr/local/lib/docker/cli-plugins
+   sudo curl -fsSL https://github.com/docker/compose/releases/latest/download/docker-compose-linux-$(uname -m) \
+     -o /usr/local/lib/docker/cli-plugins/docker-compose && sudo chmod +x /usr/local/lib/docker/cli-plugins/docker-compose
+   # 2 GB swap: building the images needs more than 1–2 GB RAM
+   sudo dd if=/dev/zero of=/swapfile bs=1M count=2048 && sudo chmod 600 /swapfile && sudo mkswap /swapfile \
+     && sudo swapon /swapfile && echo '/swapfile none swap sw 0 0' | sudo tee -a /etc/fstab
+   sudo git clone https://github.com/<owner>/<repo>.git /opt/personal-drive
+   ```
+   An "Exec format error" from Compose means the wrong architecture was downloaded (check `uname -m`).
+5. **TLS.** Amazon Linux 2023 has no certbot package, so certbot runs in Docker. Port 80 must be free, so stop `web` if it is running:
+   ```bash
+   sudo mkdir -p /var/www/certbot /etc/letsencrypt
+   sudo docker run --rm -p 80:80 -v /etc/letsencrypt:/etc/letsencrypt certbot/certbot certonly --standalone \
+     -d <domain> --agree-tos --no-eff-email -m <your real email>
+   # nginx runs as non-root uid/gid 101: give that group read access to the key (and nobody else).
+   sudo chgrp -R 101 /etc/letsencrypt/live /etc/letsencrypt/archive
+   sudo chmod 750 /etc/letsencrypt/live /etc/letsencrypt/archive /etc/letsencrypt/live/<domain> /etc/letsencrypt/archive/<domain>
+   sudo sh -c 'chmod 640 /etc/letsencrypt/archive/<domain>/privkey*.pem'   # run the glob as root
+   ```
+   - Confirm "Successfully received certificate" before continuing. A placeholder email is rejected.
+   - `sudo sh -c` matters on the last line: the wildcard must be expanded by root, because the folder is root-only.
+   - **Renewal:** install [infrastructure/server/renew-drive-cert.sh](../infrastructure/server/renew-drive-cert.sh) as `/usr/local/bin/renew-drive-cert.sh` (chmod 700). Copy the `.service` and `.timer` files to `/etc/systemd/system/`, then run `systemctl daemon-reload && systemctl enable --now renew-drive-cert.timer`. Test with `certbot renew --webroot -w /var/www/certbot --dry-run` (in the certbot container).
+6. **Configuration** (on the server only). Create `backend/.env.production` with `chmod 600`, owned by root. Prompting with `read -s` keeps secrets off the screen and out of the shell history:
    ```env
    AWS_REGION=…
-   S3_BUCKET_NAME=…             # the PROD bucket
+   S3_BUCKET_NAME=…
+   S3_KEY_PREFIX=…               # must match the prefix existing objects use (currently dev/)
    CORS_ALLOWED_ORIGINS=https://<domain>
    APP_ORIGIN=https://<domain>
    COGNITO_USER_POOL_ID=…  COGNITO_CLIENT_ID=…  COGNITO_CLIENT_SECRET=…  COGNITO_DOMAIN=https://…
    SESSION_SECRET=<openssl rand -base64 48>
-   DYNAMODB_TABLE_NAME=PersonalDrive-prod
+   DYNAMODB_TABLE_NAME=…
    AUTH_ALLOWED_EMAILS=<your email>
    # NO AWS_ACCESS_KEY_ID / AWS_SECRET_ACCESS_KEY: the instance role provides credentials.
    ```
-   Then `export SERVER_NAME=<domain> S3_ORIGIN=https://<bucket>.s3.<region>.amazonaws.com`.
+   Put `SERVER_NAME=<domain>` and `S3_ORIGIN=https://<bucket>.s3.<region>.amazonaws.com` in `/opt/personal-drive/.env` (not secret; read by compose).
    (Optional, recommended: keep `COGNITO_CLIENT_SECRET` and `SESSION_SECRET` in SSM Parameter Store as SecureString and render the file at boot.)
-7. **Start:** `docker compose build && docker compose up -d`, then `docker compose ps` should show both services healthy.
+7. **Build and start.** On small instances, build the images one at a time, then start:
+   ```bash
+   sudo docker build -t personal-drive-api:latest backend
+   sudo docker build -t personal-drive-web:latest frontend
+   sudo docker compose up -d && sleep 20 && sudo docker compose ps
+   ```
+   Both services must show `Up … (healthy)`. **`Restarting` is not healthy**: check `sudo docker compose logs --tail=20 web`. The common causes are a missing certificate (`No such file`) or key permissions (`Permission denied`).
 8. **Smoke test:**
    - `curl -I https://<domain>` shows HSTS and CSP.
    - Sign in with MFA, then upload, preview, download, trash and restore a test file.
    - Confirm `docker compose logs api` contains no secrets, names or URLs.
+
+## Current deployment (2026-12-04)
+
+`https://drive.harsh-yadav.in` runs on one EC2 instance in ap-southeast-2. By the owner's choice it **shares** the dev bucket, the `personal-drive-dev` Cognito pool (with `SecondAppOrigin` set) and the `PersonalDrive-dev` table, using `S3_KEY_PREFIX=dev/`. The server uses the `personal-drive-server` IAM role (S3 limited to `dev/users/*`, the table's metadata policy, SSM). Consequence: the long-lived keys on the development laptop can reach the same data. Moving development to its own bucket/stack is recommended before storing irreplaceable media.
 
 ## Updating
 

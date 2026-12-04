@@ -1,0 +1,5 @@
+[Unit]
+Description=Renew Personal Drive TLS certificate
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/renew-drive-cert.sh
